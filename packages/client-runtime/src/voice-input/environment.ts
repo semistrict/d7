@@ -10,9 +10,7 @@ import {
 } from "@t3tools/contracts/readAloud";
 import type {
   OrbClientToolResponseRequest,
-  OrbSubagentCancelRequest,
   OrbSubagentPollRequest,
-  OrbSubagentStartRequest,
   RealtimeVoiceConversationAppendRequest,
   RealtimeVoiceLogEventRequest,
   RealtimeVoiceSessionRequest,
@@ -26,8 +24,6 @@ import {
   type EnvironmentSpeechModelDownload,
   OpenRouterSignInError,
   SPEECH_STREAM_PATH,
-  type SpeechAcceleration,
-  type SpeechModelUnloadTimeout,
   type SpeechPostProcessingOptions,
   type SpeechTranscriptionOptions,
 } from "@t3tools/contracts/speech";
@@ -291,7 +287,7 @@ export const getEnvironmentSpeechModels = (
   });
 };
 
-export const downloadEnvironmentSpeechModel = (prepared: PreparedConnection, modelId: string) =>
+const downloadEnvironmentSpeechModel = (prepared: PreparedConnection, modelId: string) =>
   request({
     group: "voice",
     prepared,
@@ -313,10 +309,7 @@ export const selectEnvironmentSpeechModel = (prepared: PreparedConnection, model
     },
   });
 
-export function getSpeechModelDownloadOutcome(
-  download: EnvironmentSpeechModelDownload,
-  modelId: string,
-) {
+function getSpeechModelDownloadOutcome(download: EnvironmentSpeechModelDownload, modelId: string) {
   if (download.cancelled) return "incomplete";
   const model = download.models.find(({ id }) => id === modelId);
   if (model?.state !== "installed") return "incomplete";
@@ -384,33 +377,6 @@ export const postProcessEnvironmentTranscript = (
     timeoutMs: INFERENCE_OR_DOWNLOAD_TIMEOUT_MS,
     run: ({ client, headers }) =>
       client.postProcess({ headers, payload: { transcript, draft, options } }),
-  });
-
-export const updateEnvironmentSpeechAcceleration = (
-  prepared: PreparedConnection,
-  acceleration: SpeechAcceleration,
-) =>
-  request({
-    group: "voice",
-    prepared,
-    method: "POST",
-    path: (urls) => urls.updateAcceleration(),
-    run: ({ client, headers }) => client.updateAcceleration({ headers, payload: { acceleration } }),
-  });
-
-export const updateEnvironmentSpeechModelUnloadTimeout = (
-  prepared: PreparedConnection,
-  timeout: SpeechModelUnloadTimeout,
-) =>
-  request({
-    group: "voice",
-    prepared,
-    method: "POST",
-    path: (urls) => urls.updateModelUnloadTimeout(),
-    run: ({ client, headers }) => {
-      prewarms.delete(prepared);
-      return client.updateModelUnloadTimeout({ headers, payload: { timeout } });
-    },
   });
 
 export const linkEnvironmentSpeechModels = (prepared: PreparedConnection, path: string) =>
@@ -737,39 +703,6 @@ export const appendRealtimeVoiceConversation = (
     timeoutMs: 10_000,
     path: (urls) => urls.appendConversation(),
     run: ({ client, headers }) => client.appendConversation({ headers, payload }),
-  });
-
-export const startOrbSubagent = (prepared: PreparedConnection, payload: OrbSubagentStartRequest) =>
-  request({
-    group: "realtimeVoice",
-    prepared,
-    method: "POST",
-    timeoutMs: 30_000,
-    path: (urls) => urls.startSubagent(),
-    run: ({ client, headers }) => client.startSubagent({ headers, payload }),
-  });
-
-export const cancelOrbSubagent = (
-  prepared: PreparedConnection,
-  payload: OrbSubagentCancelRequest = {},
-) =>
-  request({
-    group: "realtimeVoice",
-    prepared,
-    method: "POST",
-    timeoutMs: 10_000,
-    path: (urls) => urls.cancelSubagent(),
-    run: ({ client, headers }) => client.cancelSubagent({ headers, payload }),
-  });
-
-export const getOrbSubagentStatus = (prepared: PreparedConnection) =>
-  request({
-    group: "realtimeVoice",
-    prepared,
-    method: "GET",
-    timeoutMs: 10_000,
-    path: (urls) => urls.getSubagentStatus(),
-    run: ({ client, headers }) => client.getSubagentStatus({ headers }),
   });
 
 export const pollOrbSubagentEvents = (

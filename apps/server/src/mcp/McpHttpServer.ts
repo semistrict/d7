@@ -105,12 +105,11 @@ import * as FeedbackHandlers from "./toolkits/feedback/handlers.ts";
 import { FeedbackToolkit } from "./toolkits/feedback/tools.ts";
 import * as Feedback from "../feedback/FeedbackService.ts";
 import * as DockyardLink from "../cloud/DockyardLink.ts";
+import * as DockyardPeerAuth from "../peer/DockyardPeerAuth.ts";
 import * as FlamingoClient from "../cloud/FlamingoClient.ts";
 import * as ThreadFlamingo from "../sidePanels/ThreadFlamingo.ts";
 import { CallingThread } from "../cloud/dockyardApi.ts";
 import * as DockyardTaskClient from "../cloud/DockyardTaskClient.ts";
-import * as DockyardTaskHandlers from "./toolkits/dockyardTask/handlers.ts";
-import { DockyardTaskToolkit } from "./toolkits/dockyardTask/tools.ts";
 import { EnvironmentToolkit } from "./toolkits/environment/tools.ts";
 import * as EnvironmentHandlers from "./toolkits/environment/handlers.ts";
 import { ThemeToolkit } from "./toolkits/theme/tools.ts";
@@ -403,6 +402,7 @@ const FORGE_LOOKUP_WAIT_NANOS = Duration.toNanosUnsafe(FORGE_LOOKUP_WAIT);
 const makeMcpAuthMiddleware = Effect.gen(function* () {
   const registry = yield* McpSessionRegistry.McpSessionRegistry;
   const clients = yield* Effect.serviceOption(McpClientAuthenticator);
+  const dockyardPeerAuth = yield* Effect.serviceOption(DockyardPeerAuth.DockyardPeerAuth);
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const runtimeModeCeiling = serverSettings.managedPolicy?.limits?.maxRuntimeMode;
   const linksDisabled = managedCapabilityDenial(serverSettings.managedPolicy, "linkedEnvironments");
@@ -552,29 +552,67 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
   const authenticateRequest = Effect.fn("McpHttpServer.authenticateRequest")(function* (
     request: HttpServerRequest.HttpServerRequest,
   ) {
-    const authorization = request.headers.authorization;
-    const token = parseBearerToken(request) ?? "";
-    const invocation =
-      (yield* registry.resolve(token)) ??
-      (Option.isSome(clients) && token.length > 0
-        ? yield* clients.value.authenticate(request)
-        : undefined);
-    if (!invocation) {
-      yield* Effect.logWarning("rejected MCP request with an unusable credential", {
-        reason:
-          authorization === undefined
-            ? "missing_authorization_header"
-            : authorization.split(" ", 1)[0]?.toLowerCase() !== "bearer"
-              ? "unsupported_scheme"
-              : token.length === 0
-                ? "missing_bearer_token"
-                : "unknown_or_expired_token",
-      });
-      return unauthorized({
-        request,
-        presentedToken: token.length > 0,
-        offerOAuth: Option.isSome(clients) && !looksLikeProviderToken(token),
-      });
+    let invocation: McpInvocationContext.McpInvocationScope | undefined;
+    if (Option.isSome(dockyardPeerAuth) && dockyardPeerAuth.value.isPeerRequest(request)) {
+      const peerAuth = yield* dockyardPeerAuth.value.authenticate(request);
+      if (peerAuth.kind === "disabled") {
+        return HttpServerResponse.jsonUnsafe(
+          { error: "linked_environments_off", message: peerAuth.message },
+          { status: 403, headers: { "cache-control": "no-store" } },
+        );
+      }
+      if (peerAuth.kind === "authenticated" && Option.isSome(environment)) {
+        const selfEnvId = yield* environment.value.getEnvironmentId;
+        const issuedAt = yield* Clock.currentTimeMillis;
+        invocation = {
+          environmentId: selfEnvId,
+          requestNamespace: `client:${peerAuth.sessionId}`,
+          thread: undefined,
+          client: {
+            sessionId: peerAuth.sessionId,
+            label: peerAuth.label,
+            access: peerAuth.access,
+            linked: true,
+          },
+          capabilities: new Set<McpInvocationContext.McpCapability>([
+            "orchestration",
+            "worktree",
+            "pull-requests",
+          ]),
+          issuedAt,
+        };
+      } else {
+        return unauthorized({
+          request,
+          presentedToken: true,
+          offerOAuth: false,
+        });
+      }
+    } else {
+      const authorization = request.headers.authorization;
+      const token = parseBearerToken(request) ?? "";
+      invocation =
+        (yield* registry.resolve(token)) ??
+        (Option.isSome(clients) && token.length > 0
+          ? yield* clients.value.authenticate(request)
+          : undefined);
+      if (!invocation) {
+        yield* Effect.logWarning("rejected MCP request with an unusable credential", {
+          reason:
+            authorization === undefined
+              ? "missing_authorization_header"
+              : authorization.split(" ", 1)[0]?.toLowerCase() !== "bearer"
+                ? "unsupported_scheme"
+                : token.length === 0
+                  ? "missing_bearer_token"
+                  : "unknown_or_expired_token",
+        });
+        return unauthorized({
+          request,
+          presentedToken: token.length > 0,
+          offerOAuth: Option.isSome(clients) && !looksLikeProviderToken(token),
+        });
+      }
     }
     const asked = withModeLimit(
       withLinkLabel(yield* withReceiverLabel(withSenderThread(invocation, request)), request),
@@ -1867,38 +1905,15 @@ const layerTerminalToolkit = servedToolkitRegistration(
   TerminalHandlers.layer,
 ).pipe(Layer.provide(ThreadTerminals.layer));
 
-const SUBAGENT_CLOUD_TOOL_PREFIX = "d7_review_";
-
-const cloudCaller = Effect.gen(function* () {
-  const scope = Option.getOrUndefined(
-    yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext),
-  );
-  if (!scope?.dockyardLinked) return undefined;
-  if (scope.thread) {
-    return scope.capabilities.has("orchestration")
-      ? { threadId: scope.thread.threadId, isSubagent: scope.thread.subagent === true }
-      : undefined;
-  }
-  return scope.client && scope.client.access !== "read-only"
-    ? { threadId: undefined, isSubagent: false }
-    : undefined;
-});
-
 const cloudTools = Effect.fn("McpHttpServer.cloudTools")(function* (
   client: DockyardTaskClient.DockyardTaskClient["Service"],
 ) {
-  const caller = yield* cloudCaller;
-  if (!caller) return [];
-  const tools = yield* client.listThreadTools(caller.threadId);
-  return tools.filter(
-    ({ name }) =>
-      // Cloud supplies the workstream operation. Only the local selector owns the agent interface.
-      name !== "d7_select" &&
-      name !== "d7_watch_workstream" &&
-      name !== "d7_unwatch_workstream" &&
-      !Object.hasOwn(DockyardTaskToolkit.tools, name) &&
-      (!caller.isSubagent || name.startsWith(SUBAGENT_CLOUD_TOOL_PREFIX)),
+  const scope = Option.getOrUndefined(
+    yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext),
   );
+  if (!scope?.dockyardLinked) return [];
+  // Cloud supplies the workstream operation. Only the local selector owns the agent interface.
+  return (yield* client.listThreadTools).filter(({ name }) => name !== "d7_select");
 });
 
 const registerCloudTools = Effect.gen(function* () {
@@ -1918,24 +1933,32 @@ const registerCloudTools = Effect.gen(function* () {
       ),
     ),
     call: Effect.fn("McpHttpServer.callCloudTool")(function* (name, payload) {
-      const caller = yield* cloudCaller;
-      if (!caller) return yield* new Cause.NoSuchElementError();
       const tool = (yield* list).find((candidate) => candidate.name === name);
       if (!tool) return yield* new Cause.NoSuchElementError();
-      const rawArgs = withoutUndeclaredToolSummary(payload, tool.inputSchema);
-      // Delegated reviewer subagents must never impersonate the user via asUser.
-      const args =
-        caller.isSubagent && name.startsWith(SUBAGENT_CLOUD_TOOL_PREFIX) && "asUser" in rawArgs
-          ? Object.fromEntries(Object.entries(rawArgs).filter(([key]) => key !== "asUser"))
-          : rawArgs;
-      return yield* McpToolAccess.checkCloudThreadTool.pipe(
-        Effect.andThen(client.callThreadTool(name, args)),
-        Effect.provideService(CallingThread, caller.threadId),
+      const scope = yield* McpInvocationContext.McpInvocationContext;
+      const threadId = scope.thread?.threadId;
+      return yield* McpToolAccess.cloudToolLimit.pipe(
+        Effect.flatMap((limit) =>
+          client.callThreadTool(name, withoutUndeclaredToolSummary(payload, tool.inputSchema), {
+            provenance: client.collectProvenance(scope),
+            limit,
+          }),
+        ),
+        Effect.tap(({ createdWorkstreamIds }) =>
+          threadId === undefined
+            ? Effect.void
+            : Effect.forEach(
+                createdWorkstreamIds,
+                (id) => SpawnWorkstreams.rememberWorkstream(threadId, id),
+                { discard: true },
+              ),
+        ),
+        Effect.provideService(CallingThread, threadId),
         Effect.match({
-          onSuccess: (result) =>
+          onSuccess: ({ reply }) =>
             new McpSchema.CallToolResult({
-              content: [{ type: "text", text: encodeJsonText(result) }],
-              structuredContent: result,
+              content: [{ type: "text", text: encodeJsonText(reply) }],
+              structuredContent: reply,
             }),
           onFailure: (error) =>
             new McpSchema.CallToolResult({
@@ -1948,14 +1971,12 @@ const registerCloudTools = Effect.gen(function* () {
   });
 });
 
-export const layerDockyardTaskToolkit = Layer.merge(
-  servedToolkitRegistration(DockyardTaskToolkit, DockyardTaskHandlers.layer),
-  Layer.effectDiscard(registerCloudTools).pipe(
-    Layer.provide(
-      provideRegistrationServices<ThreadManagementService.ThreadManagementService>().layer,
-    ),
+export const layerCloudTools = Layer.effectDiscard(registerCloudTools).pipe(
+  Layer.provide(
+    provideRegistrationServices<ThreadManagementService.ThreadManagementService>().layer,
   ),
-).pipe(Layer.provide(DockyardTaskClient.layer));
+  Layer.provide(DockyardTaskClient.layer),
+);
 
 const layerWorktreeToolkitRegistration = servedToolkitRegistration(
   WorktreeToolkit,
@@ -2587,7 +2608,7 @@ export const layerMilestoneEvents = Layer.effectDiscard(
 export const layer = layerMcpTransport(
   Layer.mergeAll(
     layerTools,
-    layerDockyardTaskToolkit,
+    layerCloudTools,
     layerToolSearch.pipe(Layer.provide(DockyardTaskClient.layer)),
     layerOrbTools,
     layerMilestoneEvents,

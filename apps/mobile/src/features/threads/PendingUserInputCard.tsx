@@ -1,6 +1,7 @@
 import { projectPanelPath } from "@t3tools/client-runtime/project-entry-path";
 import { Button } from "../../components/ui/Button";
 import { QuestionAttachments } from "./QuestionAttachments";
+import { resolveMessageThreadLink, useOpenThreadLink } from "./useOpenThreadLink";
 import type { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ThreadUserInputQuestion } from "@t3tools/client-runtime/state/thread-requests";
 import {
@@ -90,19 +91,31 @@ function proseDirectionStyle(text: string, setDirection: TextDirection | undefin
   } as const;
 }
 
-function QuestionText(props: {
+/** Markdown a question holds, with links that open in the app. */
+export function QuestionText(props: {
   readonly markdown: string;
   readonly environmentId: EnvironmentId;
-  readonly threadId: ThreadId;
+  readonly threadId: ThreadId | undefined;
   readonly workspaceRoot: string | null;
-  readonly setDirection: TextDirection | undefined;
+  readonly setDirection?: TextDirection | undefined;
   readonly preserveSoftBreaks?: boolean;
+  /** Smaller and dimmer, for a question beside its answer. */
+  readonly muted?: boolean;
+  /** Runs before a link opens, for text in a sheet, which would cover what opens. */
+  readonly onOpenLink?: () => void;
 }) {
   const styles = useMarkdownPreviewStyles();
   const markdown = useLiveThreadLinkLabels(props.markdown, props.environmentId);
   const navigation = useNavigation();
   const openPullRequest = useOpenPullRequest();
+  const openThreadLink = useOpenThreadLink(props.environmentId);
   const openLink = (href: string) => {
+    props.onOpenLink?.();
+    const thread = resolveMessageThreadLink(href, props.environmentId);
+    if (thread) {
+      openThreadLink(thread);
+      return;
+    }
     const link = resolveMarkdownLinkPresentation(href);
     if (link.kind !== "file") {
       void openPullRequest(href);
@@ -113,7 +126,7 @@ function QuestionText(props: {
       link.path,
       appAtomRegistry.get(serverEnvironment.configValueAtom(props.environmentId))?.homeDirectory,
     );
-    if (path === null) return;
+    if (path === null || props.threadId === undefined) return;
     navigation.navigate("ThreadFile", {
       environmentId: String(props.environmentId),
       threadId: String(props.threadId),
@@ -126,7 +139,7 @@ function QuestionText(props: {
   return (
     <SelectableMarkdownText
       markdown={markdown}
-      textStyle={styles.nativeTextStyle}
+      textStyle={props.muted ? styles.mutedTextStyle : styles.nativeTextStyle}
       writingDirection={markdownProseDirection(markdown)}
       // Android's renderer aligns relative to each paragraph's direction.
       textAlign={

@@ -263,6 +263,9 @@ export function environmentUpdateView(
   resolve: M = mSource,
 ): EnvironmentUpdateView {
   const { config, outdated, update } = input;
+  if (config?.environment.capabilities.cloudManaged === true) {
+    return { version: null, note: null, offer: null };
+  }
   const version = (outdated ? null : config?.environment.serverVersion) ?? input.check?.fromVersion;
   const release = input.check !== null && input.check.fromVersion === version ? input.check : null;
   const policy = config?.managedPolicy;

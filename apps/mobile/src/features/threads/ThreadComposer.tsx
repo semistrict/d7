@@ -558,9 +558,24 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     findSelectedModel(selectedProviderStatus ?? undefined, currentModelSelection.model)
       ?.supportsAudioInput === true;
   const composerLocked = props.interactionLocked === true || queuedEdit?.saving === true;
+  const readExistingAudioAttachmentCount = () => {
+    if (!queuedEdit) return 0;
+    const edit = getQueuedRunEdit(composerOwnerKey);
+    if (edit?.runId !== queuedEdit.edit.runId) return null;
+    return keptQueuedEditAttachments(edit, getComposerDraftSnapshot(composerDraftKey).context)
+      .length;
+  };
   const voiceInput = useVoiceInputController({
     disabled: composerLocked,
     ownerKey: composerDraftKey,
+    rawAudioAttachment:
+      acceptsAudio && maxAudioBytes !== undefined
+        ? {
+            draftKey: composerDraftKey,
+            maxBytes: maxAudioBytes,
+            readExistingCount: readExistingAudioAttachmentCount,
+          }
+        : null,
     recordingHandler:
       acceptsAudio && rawAudioEnabled
         ? (uri, { signal, durationMillis }) =>
@@ -578,15 +593,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
               uri,
               signal,
               maxBytes: maxAudioBytes,
-              readExistingCount: () => {
-                if (!queuedEdit) return 0;
-                const edit = getQueuedRunEdit(composerOwnerKey);
-                if (edit?.runId !== queuedEdit.edit.runId) return null;
-                return keptQueuedEditAttachments(
-                  edit,
-                  getComposerDraftSnapshot(composerDraftKey).context,
-                ).length;
-              },
+              readExistingCount: readExistingAudioAttachmentCount,
             })
         : null,
     label: props.selectedThread.title || gt`Untitled thread`,
@@ -1385,10 +1392,19 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                   size={usesLargeControls ? "large" : "regular"}
                   state={voiceInput.state}
                   statusLabel={voicePresentation.statusLabel}
-                  rawAudio={acceptsAudio && rawAudioEnabled === true}
+                  rawAudio={
+                    Platform.OS === "web"
+                      ? voiceInput.rawAudio
+                      : acceptsAudio && rawAudioEnabled === true
+                  }
                   isAvailable={voiceInput.isAvailable}
+                  canTranscribe={voiceInput.isAvailable}
+                  canRecordAudio={Platform.OS === "web" ? acceptsAudio : false}
                   disabled={isSubmissionLocked}
-                  onStart={startVoiceInput}
+                  onStart={
+                    Platform.OS === "web" ? () => voiceInput.start("transcribe") : startVoiceInput
+                  }
+                  onStartAudio={Platform.OS === "web" ? () => voiceInput.start("audio") : undefined}
                   onStop={voiceInput.stop}
                   onCancel={voiceInput.cancel}
                 />

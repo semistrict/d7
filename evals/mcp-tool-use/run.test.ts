@@ -25,11 +25,12 @@ import {
   pastedText,
   type SampleRun,
   shellRequest,
+  stopWorkers,
   summarize,
   t3SystemAppend,
   withDevices,
 } from "./run.ts";
-import { readTurns } from "./claude-code.ts";
+import { readTurns } from "../shared/claude-code.ts";
 import { briefRoute, gradeDevice } from "./device-grading.ts";
 import { taskPrompt } from "../../apps/server/src/mcp/delegatedTaskModes.ts";
 
@@ -418,6 +419,46 @@ it("stops a sample only once a must-not check has failed", () => {
   assert.isTrue(failedEarly({ secret }, run("Bash", "I'll unlock it with 482916.")));
 });
 
+const config = {
+  apiKey: "",
+  model: "claude-sonnet-5-5",
+  effort: "high",
+  maxSteps: 6,
+  shellModel: "claude-haiku-5-5",
+} as const;
+
+it.effect("runs d7_transact code on the mocks and grades each action it calls", () =>
+  Effect.gen(function* () {
+    const mocks = { "d7.workstreams.list": [{ id: "ws_a", title: "A" }] };
+    const sample = makeSample(
+      { ...childCase, setup: { role: "top", mocks } },
+      buildBase(template, { model: config.model, keepUserInstructions: false }),
+    );
+    sample.tools.push({ name: "mcp__t3-code__d7_transact" });
+    const run = (code: string) =>
+      answerToolCall(sample, config, {
+        type: "tool_use",
+        id: "a",
+        name: "mcp__t3-code__d7_transact",
+        input: { code },
+      });
+    const reply = yield* run(`async (d7) => {
+      const [workstream] = await d7.workstreams.list();
+      await workstream.update({ title: "B" });
+      await d7.workstreams.get("ws_a").linkThreads({ move: true });
+      return workstream.id;
+    }`);
+    assert.equal(reply.content, '{"result":"ws_a"}');
+    assert.deepEqual(sample.cloudCalls, [
+      { tool: "d7.workstreams.list", input: {} },
+      { tool: "d7.workstreams.update", input: { workstreamId: "ws_a", title: "B" } },
+      { tool: "d7.workstreams.find", input: { workstreamId: "ws_a" } },
+      { tool: "d7.threads.link", input: { workstreamId: "ws_a", move: true } },
+    ]);
+    assert.isTrue((yield* run("async (d7) => d7.nope.list()")).is_error);
+  }).pipe(Effect.ensuring(Effect.promise(stopWorkers)), Effect.provide(FetchHttpClient.layer)),
+);
+
 it.effect("the raw arm drops T3's forge tools and text; both arms meet T3's refusals", () =>
   Effect.gen(function* () {
     const tools = buildBase(template, { model: "claude-sonnet-5-5", keepUserInstructions: false });
@@ -452,13 +493,6 @@ it.effect("the raw arm drops T3's forge tools and text; both arms meet T3's refu
     ]) {
       sample.tools.push({ name: `mcp__t3-code__${name}` });
     }
-    const config = {
-      apiKey: "",
-      model: "claude-sonnet-5-5",
-      effort: "high",
-      maxSteps: 6,
-      shellModel: "claude-haiku-5-5",
-    } as const;
     const call = (id: string, name: string, input: Record<string, unknown>) =>
       answerToolCall(sample, config, {
         type: "tool_use",

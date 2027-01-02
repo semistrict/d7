@@ -1,7 +1,7 @@
 import type { VoiceInputState } from "@t3tools/client-runtime/voice-input";
 import { speechModelDownloadPercent } from "@t3tools/shared/speech";
 import { mSource, msg, useGT, useMessages } from "gt-react";
-import { MicIcon, XIcon } from "lucide-react";
+import { AudioLinesIcon, MicIcon, XIcon } from "lucide-react";
 import { useEffect, useEffectEvent, type PointerEvent } from "react";
 
 import { VoiceInputErrorPill } from "./VoiceInputErrorPill";
@@ -9,11 +9,10 @@ import { VoiceLevelLine } from "./VoiceLevelLine";
 import { VOICE_LEVEL_PILL_METER, VOICE_LEVEL_PILL_SURFACE, VoiceInputPill } from "./VoiceInputPill";
 import type { MessageResolver } from "~/i18n/messages";
 import { cn } from "~/lib/utils";
-import { useVoiceTranscriptionDestination } from "~/speech/useEnvironmentSpeechInput";
 import {
   IDLE_VOICE_STATE,
   SILENT_LEVEL_HISTORY,
-  useRetainedVoiceInputSession,
+  getBrowserVoiceSession,
   useVoiceInputSessionSnapshot,
 } from "~/speech/voiceInputSession";
 import { Button } from "../ui/button";
@@ -80,6 +79,10 @@ export function StopGlyph() {
 type SpeechControlsProps = {
   state: VoiceInputState;
   rawAudio?: boolean | undefined;
+  /** False when cloud transcription is unavailable but raw audio recording can still run. */
+  canTranscribe?: boolean | undefined;
+  /** True when the active model supports direct raw audio attachments. */
+  canRecordAudio?: boolean | undefined;
   shortcutLabel?: string | null | undefined;
   disabled?: boolean | undefined;
   /** Compact matches the `xs` buttons beside text-field editors. */
@@ -93,6 +96,7 @@ type SpeechControlsProps = {
   /** A first-use model download in progress: the mic waits as a spinner until it ends. */
   download?: DownloadProgress | undefined;
   onStart(): void;
+  onStartAudio?: (() => void) | undefined;
   onStop(): void;
   /** Called when the pointer or focus reaches the idle mic, so the model loads before a press. */
   onPrewarm?: (() => void) | undefined;
@@ -135,38 +139,88 @@ function ComposerSpeechButton(props: SpeechControlsProps) {
     else if (idle && !props.disabled) props.onStart();
   };
 
+  const canTranscribe = props.canTranscribe !== false;
+  const showDirectAudio = Boolean(idle && props.canRecordAudio && props.onStartAudio);
+  const buttonSize =
+    props.size === "compact" ? "icon-xs" : props.floatingStatus ? "icon-pill" : "icon-sm";
+
+  if (!canTranscribe && showDirectAudio) {
+    return (
+      <SharedTooltipTrigger
+        render={
+          <Button
+            type="button"
+            size={buttonSize}
+            variant="ghost"
+            aria-label={gt`Record audio`}
+            disabled={props.disabled}
+            onPointerDown={keepFocus}
+            onClick={() => {
+              if (!props.disabled) props.onStartAudio?.();
+            }}
+            className="shrink-0"
+          />
+        }
+        label={gt`Record audio for model`}
+      >
+        <AudioLinesIcon />
+      </SharedTooltipTrigger>
+    );
+  }
+
   return (
-    <SharedTooltipTrigger
-      render={
-        <Button
-          type="button"
-          size={
-            props.size === "compact" ? "icon-xs" : props.floatingStatus ? "icon-pill" : "icon-sm"
+    <>
+      {showDirectAudio ? (
+        <SharedTooltipTrigger
+          render={
+            <Button
+              type="button"
+              size={buttonSize}
+              variant="ghost"
+              aria-label={gt`Record audio`}
+              disabled={props.disabled}
+              onPointerDown={keepFocus}
+              onClick={() => {
+                if (!props.disabled) props.onStartAudio?.();
+              }}
+              className="shrink-0"
+            />
           }
-          variant={recording ? "secondary" : "ghost"}
-          aria-label={label}
-          aria-busy={!idle && !recording ? true : undefined}
-          aria-disabled={!idle && !recording ? true : undefined}
-          disabled={idle && props.disabled}
-          onPointerDown={keepFocus}
-          onPointerEnter={idle ? props.onPrewarm : undefined}
-          onFocus={idle ? props.onPrewarm : undefined}
-          onClick={onClick}
-          className="shrink-0"
-        />
-      }
-      label={
-        <>
-          <div>
-            {label}
-            {showsShortcut ? ` (${props.shortcutLabel})` : ""}
-          </div>
-          {recording ? <div>{gt`Esc discards the recording`}</div> : null}
-        </>
-      }
-    >
-      {idle ? <MicIcon /> : recording ? <StopGlyph /> : <Spinner aria-hidden size="sm" />}
-    </SharedTooltipTrigger>
+          label={gt`Record audio for model`}
+        >
+          <AudioLinesIcon />
+        </SharedTooltipTrigger>
+      ) : null}
+      <SharedTooltipTrigger
+        render={
+          <Button
+            type="button"
+            size={buttonSize}
+            variant={recording ? "secondary" : "ghost"}
+            aria-label={label}
+            aria-busy={!idle && !recording ? true : undefined}
+            aria-disabled={!idle && !recording ? true : undefined}
+            disabled={idle && props.disabled}
+            onPointerDown={keepFocus}
+            onPointerEnter={idle ? props.onPrewarm : undefined}
+            onFocus={idle ? props.onPrewarm : undefined}
+            onClick={onClick}
+            className="shrink-0"
+          />
+        }
+        label={
+          <>
+            <div>
+              {label}
+              {showsShortcut ? ` (${props.shortcutLabel})` : ""}
+            </div>
+            {recording ? <div>{gt`Esc discards the recording`}</div> : null}
+          </>
+        }
+      >
+        {idle ? <MicIcon /> : recording ? <StopGlyph /> : <Spinner aria-hidden size="sm" />}
+      </SharedTooltipTrigger>
+    </>
   );
 }
 
@@ -271,7 +325,7 @@ export function ComposerDictationLevel(props: {
    */
   size?: "row" | "pill" | "compact";
 }) {
-  const { session } = useRetainedVoiceInputSession(useVoiceTranscriptionDestination());
+  const session = getBrowserVoiceSession();
   const { target } = useVoiceInputSessionSnapshot(session);
   const owns = session !== null && target?.ownerKey === props.ownerKey;
   // After Stop the bars hold their last shape, dimmed, until the transcript takes their place.

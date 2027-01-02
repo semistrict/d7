@@ -6,12 +6,14 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Tracer from "effect/Tracer";
 import { ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { RepositoryIdentity } from "@t3tools/contracts/environment";
 import { TextGenerationError } from "@t3tools/contracts/git";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { PullRequestActivity, PullRequestRef } from "@t3tools/contracts/pullRequest";
 import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
 import * as TextGenerationOperations from "@t3tools/provider-core/server/textGenerationOperations";
@@ -21,6 +23,7 @@ import type {
 } from "@t3tools/source-control-core/server/PullRequestProvider";
 import { fakePullRequestProvider } from "@t3tools/source-control-testing/fakeSourceControlDriver";
 
+import * as CloudReviewGuides from "../cloud/CloudReviewGuides.ts";
 import * as ServerConfig from "../config.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as PullRequestReviewGuides from "../persistence/PullRequestReviewGuides.ts";
@@ -186,6 +189,7 @@ const makeService = (input: {
   readonly locator?: RepositoryIdentity["locator"];
   readonly worktreesDirectory?: string;
   readonly gitDriver?: GitVcsDriver.GitVcsDriver["Service"];
+  readonly cloudGuides?: CloudReviewGuides.CloudReviewGuides["Service"];
 }) =>
   Effect.gen(function* () {
     const prHarness = yield* makePullRequestServiceHarness({
@@ -254,10 +258,18 @@ const makeService = (input: {
       ),
       Layer.provide(ServerConfig.layerTest(input.root, { prefix: "t3-review-guide-config-" })),
     );
+    const withCloudLayer =
+      input.cloudGuides === undefined
+        ? baseLayer
+        : baseLayer.pipe(
+            Layer.provide(Layer.succeed(CloudReviewGuides.CloudReviewGuides, input.cloudGuides)),
+          );
     const context = yield* Layer.build(
       input.gitDriver === undefined
-        ? baseLayer
-        : baseLayer.pipe(Layer.provide(Layer.succeed(GitVcsDriver.GitVcsDriver, input.gitDriver))),
+        ? withCloudLayer
+        : withCloudLayer.pipe(
+            Layer.provide(Layer.succeed(GitVcsDriver.GitVcsDriver, input.gitDriver)),
+          ),
     );
     return Context.get(context, PullRequestReviewGuideService.PullRequestReviewGuideService);
   });
@@ -456,9 +468,25 @@ it.layer(layerBase, { excludeTestServices: true })("PullRequestReviewGuideServic
                 title: "The feature",
                 summary: "The change.",
                 attention: null,
-                excerpts: [{ path: "feature.txt", side: "new", start: 1, end: 3, caption: "" }],
+                excerpts: [
+                  {
+                    path: "feature.txt",
+                    side: "new",
+                    startMatch: "line 1",
+                    endMatch: "line 3",
+                    caption: "",
+                  },
+                ],
                 files: [],
-                notes: [],
+                notes: [
+                  {
+                    path: "feature.txt",
+                    side: "new",
+                    lineMatch: "line 2",
+                    title: "Middle line",
+                    body: "Anchored by match line.",
+                  },
+                ],
                 questions: [],
               },
             ],
@@ -470,6 +498,104 @@ it.layer(layerBase, { excludeTestServices: true })("PullRequestReviewGuideServic
       assert.notStrictEqual(result.run?._tag, "Failed", JSON.stringify(result.run));
       assert.deepStrictEqual(result.guide?.stops[0]?.excerpts, [
         { path: "feature.txt", side: "new", start: 1, end: 3, caption: "" },
+      ]);
+      assert.deepStrictEqual(result.guide?.stops[0]?.notes, [
+        {
+          path: "feature.txt",
+          side: "new",
+          line: 2,
+          title: "Middle line",
+          body: "Anchored by match line.",
+        },
+      ]);
+    }),
+  );
+
+  it.effect("resolves old-side match lines on renamed files and rejects non-distinct matches", () =>
+    Effect.gen(function* () {
+      const repositories = yield* makeRepositories;
+      const fs = yield* FileSystem.FileSystem;
+      yield* git(repositories.remote, ["checkout", "--quiet", "stack-base"]);
+      yield* fs.writeFileString(
+        `${repositories.remote}/legacy.txt`,
+        ["old header", "shared line", "removed body", "shared line", "keep tail", ""].join("\n"),
+      );
+      yield* git(repositories.remote, ["add", "legacy.txt"]);
+      yield* git(repositories.remote, ["commit", "--quiet", "-m", "add legacy"]);
+      yield* git(repositories.remote, ["checkout", "--quiet", "-b", "rename-feature"]);
+      yield* git(repositories.remote, ["mv", "legacy.txt", "renamed.txt"]);
+      yield* fs.writeFileString(
+        `${repositories.remote}/renamed.txt`,
+        ["old header", "shared line", "added body", "shared line", "keep tail", ""].join("\n"),
+      );
+      yield* git(repositories.remote, ["add", "renamed.txt"]);
+      const renameHead = yield* git(repositories.remote, [
+        "commit",
+        "--quiet",
+        "-m",
+        "rename and edit",
+      ]).pipe(Effect.andThen(git(repositories.remote, ["rev-parse", "HEAD"])));
+      const stored = yield* Deferred.make<void>();
+      const service = yield* makeService({
+        ...repositories,
+        headSha: renameHead,
+        detail: { headBranch: "rename-feature", headSha: renameHead },
+        stored,
+        generate: () =>
+          Effect.succeed({
+            stops: [
+              {
+                title: "Renamed file",
+                summary: "Replaces the body.",
+                attention: null,
+                excerpts: [
+                  // Ambiguous match ("shared line" appears twice) is rejected.
+                  {
+                    path: "renamed.txt",
+                    side: "new",
+                    startMatch: "shared line",
+                    endMatch: "added body",
+                    caption: "ambiguous",
+                  },
+                  // Distinct old-side match resolves against baseCommit:legacy.txt.
+                  {
+                    path: "renamed.txt",
+                    side: "old",
+                    startMatch: "removed body",
+                    endMatch: "removed body",
+                    caption: "removed",
+                  },
+                ],
+                files: [],
+                notes: [
+                  {
+                    path: "renamed.txt",
+                    side: "old",
+                    lineMatch: "removed body",
+                    title: "Old implementation",
+                    body: "Matched against the pre-rename file.",
+                  },
+                ],
+                questions: [],
+              },
+            ],
+          }),
+      });
+      const runs = yield* watchRuns;
+      yield* runs.generate(service, reference);
+      const result = yield* runs.settled(service, reference);
+      assert.notStrictEqual(result.run?._tag, "Failed", JSON.stringify(result.run));
+      assert.deepStrictEqual(result.guide?.stops[0]?.excerpts, [
+        { path: "renamed.txt", side: "old", start: 3, end: 3, caption: "removed" },
+      ]);
+      assert.deepStrictEqual(result.guide?.stops[0]?.notes, [
+        {
+          path: "renamed.txt",
+          side: "old",
+          line: 3,
+          title: "Old implementation",
+          body: "Matched against the pre-rename file.",
+        },
       ]);
     }),
   );
@@ -500,6 +626,272 @@ it.layer(layerBase, { excludeTestServices: true })("PullRequestReviewGuideServic
       assert.notStrictEqual(result.run?._tag, "Failed", JSON.stringify(result.run));
       assert.strictEqual(result.guide?.headSha, repositories.headSha);
     }),
+  );
+
+  it.effect(
+    "stores and reads review guides through D7 Cloud with creator, fallback agent, and org pinning",
+    () =>
+      Effect.gen(function* () {
+        const repositories = yield* makeRepositories;
+        const stored = yield* Deferred.make<void>();
+        let cloudStored:
+          | import("@t3tools/contracts/pullRequestReviewGuide").PullRequestReviewGuide
+          | null = null;
+        let cloudRevision = 0;
+        const seenPutOptions: Array<CloudReviewGuides.CloudReviewGuidePutOptions | undefined> = [];
+        const seenGetOptions: Array<CloudReviewGuides.CloudReviewGuideGetOptions | undefined> = [];
+        const fallbackSelection = {
+          instanceId: ProviderInstanceId.make("claudeAgent"),
+          model: "claude-opus-5-6",
+          options: [{ id: "effort", value: "high" }],
+        };
+        const cloudGuides: CloudReviewGuides.CloudReviewGuides["Service"] = {
+          isLinked: Effect.succeed(true),
+          get: (_key, options) => {
+            seenGetOptions.push(options);
+            return Effect.succeed({
+              guide: Option.fromNullishOr(cloudStored),
+              revision: cloudRevision,
+              orgId: "org_acme",
+            });
+          },
+          put: (_key, guide, options) => {
+            seenPutOptions.push(options);
+            return Effect.sync(() => {
+              cloudRevision += 1;
+              cloudStored = {
+                ...guide,
+                createdBy: {
+                  userId: "u_alice",
+                  displayName: "Alice",
+                  login: "alice",
+                  avatarUrl: "https://avatars.example/alice.png",
+                },
+              };
+              return {
+                _tag: "Saved" as const,
+                guide: cloudStored,
+                revision: cloudRevision,
+                orgId: "org_acme",
+              };
+            });
+          },
+        };
+        const service = yield* makeService({
+          ...repositories,
+          stored,
+          cloudGuides,
+          generate: () =>
+            Effect.succeed({
+              modelSelection: fallbackSelection,
+              stops: [
+                {
+                  title: "Shared stop",
+                  summary: "Stored in cloud.",
+                  attention: null,
+                  excerpts: [
+                    {
+                      path: "feature.txt",
+                      side: "new",
+                      startMatch: "line 1",
+                      endMatch: "line 2",
+                      caption: "",
+                    },
+                  ],
+                  files: [],
+                  notes: [],
+                  questions: [],
+                },
+              ],
+            }),
+        });
+        const runs = yield* watchRuns;
+        yield* runs.generate(service, reference);
+        const result = yield* runs.settled(service, reference);
+        assert.notStrictEqual(result.run?._tag, "Failed", JSON.stringify(result.run));
+        assert.deepStrictEqual(result.guide?.createdBy, {
+          userId: "u_alice",
+          displayName: "Alice",
+          login: "alice",
+          avatarUrl: "https://avatars.example/alice.png",
+        });
+        assert.deepStrictEqual(result.guide?.modelSelection, fallbackSelection);
+        assert.strictEqual(result.guide?.agent?.model, "claude-opus-5-6");
+        assert.deepStrictEqual(result.guide?.agent?.options, { effort: "high" });
+        assert.isNotNull(cloudStored);
+        assert.strictEqual(seenGetOptions[0]?.localProjectId, projectId);
+        assert.deepStrictEqual(seenPutOptions[0], {
+          localProjectId: projectId,
+          orgId: "org_acme",
+          expectedRevision: 0,
+        });
+      }),
+  );
+
+  it.effect(
+    "keeps a locally saved rewrite visible when the cloud write fails until cloud advances",
+    () =>
+      Effect.gen(function* () {
+        const repositories = yield* makeRepositories;
+        const stored = yield* Deferred.make<void>();
+        let cloudRevision = 1;
+        let cloudStored: import("@t3tools/contracts/pullRequestReviewGuide").PullRequestReviewGuide =
+          {
+            headSha: repositories.lowerSha,
+            generatedAt: "2026-07-01T00:00:00.000Z",
+            modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
+            createdBy: { userId: "u_alice", displayName: "Alice" },
+            stops: [
+              {
+                title: "Older cloud stop",
+                summary: "",
+                attention: null,
+                excerpts: [],
+                files: [],
+                notes: [],
+                questions: [],
+              },
+            ],
+          };
+        const cloudGuides: CloudReviewGuides.CloudReviewGuides["Service"] = {
+          isLinked: Effect.succeed(true),
+          get: () =>
+            Effect.succeed({
+              guide: Option.some(cloudStored),
+              revision: cloudRevision,
+              orgId: "org_acme",
+            }),
+          put: () =>
+            Effect.fail(new CloudReviewGuides.CloudReviewGuideError({ reason: "unauthorized" })),
+        };
+        const service = yield* makeService({
+          ...repositories,
+          stored,
+          cloudGuides,
+          generate: () =>
+            Effect.succeed({
+              stops: [
+                {
+                  title: "Local rewrite stop",
+                  summary: "Saved locally when PUT was denied.",
+                  attention: null,
+                  excerpts: [],
+                  files: [],
+                  notes: [],
+                  questions: [],
+                },
+              ],
+            }),
+        });
+        const runs = yield* watchRuns;
+        yield* runs.generate(service, reference);
+        const result = yield* runs.settled(service, reference);
+        assert.notStrictEqual(result.run?._tag, "Failed", JSON.stringify(result.run));
+        assert.strictEqual(result.guide?.headSha, repositories.headSha);
+        assert.strictEqual(result.guide?.stops[0]?.title, "Local rewrite stop");
+
+        // Once cloud advances to a newer revision, reads pick up the newer shared guide.
+        cloudRevision = 2;
+        cloudStored = {
+          ...cloudStored,
+          headSha: repositories.upperSha,
+          generatedAt: "2026-07-02T00:00:00.000Z",
+          stops: [
+            {
+              title: "Newer shared stop",
+              summary: "",
+              attention: null,
+              excerpts: [],
+              files: [],
+              notes: [],
+              questions: [],
+            },
+          ],
+        };
+        const afterCloudAdvance = yield* service.get(reference);
+        assert.strictEqual(afterCloudAdvance.guide?.headSha, repositories.upperSha);
+        assert.strictEqual(afterCloudAdvance.guide?.stops[0]?.title, "Newer shared stop");
+      }),
+  );
+
+  it.effect(
+    "keeps the newer shared cloud guide when a concurrent writer wins during generation",
+    () =>
+      Effect.gen(function* () {
+        const repositories = yield* makeRepositories;
+        const stored = yield* Deferred.make<void>();
+        const newerCloudGuide: import("@t3tools/contracts/pullRequestReviewGuide").PullRequestReviewGuide =
+          {
+            headSha: repositories.upperSha,
+            generatedAt: "2026-07-02T00:00:00.000Z",
+            modelSelection: {
+              instanceId: ProviderInstanceId.make("claudeAgent"),
+              model: "claude-opus-5-6",
+            },
+            createdBy: { userId: "u_bob", displayName: "Bob" },
+            stops: [
+              {
+                title: "Bob's newer guide",
+                summary: "",
+                attention: null,
+                excerpts: [],
+                files: [],
+                notes: [],
+                questions: [],
+              },
+            ],
+          };
+        let cloudGuide:
+          | import("@t3tools/contracts/pullRequestReviewGuide").PullRequestReviewGuide
+          | null = null;
+        let cloudRevision = 0;
+        const cloudGuides: CloudReviewGuides.CloudReviewGuides["Service"] = {
+          isLinked: Effect.succeed(true),
+          get: () =>
+            Effect.succeed({
+              guide: Option.fromNullishOr(cloudGuide),
+              revision: cloudRevision,
+              orgId: "org_acme",
+            }),
+          put: () =>
+            Effect.sync(() => {
+              cloudGuide = newerCloudGuide;
+              cloudRevision = 1;
+              return {
+                _tag: "Conflict" as const,
+                guide: newerCloudGuide,
+                revision: 1,
+                orgId: "org_acme",
+              };
+            }),
+        };
+        const service = yield* makeService({
+          ...repositories,
+          stored,
+          cloudGuides,
+          generate: () =>
+            Effect.succeed({
+              stops: [
+                {
+                  title: "Stale local stop",
+                  summary: "",
+                  attention: null,
+                  excerpts: [],
+                  files: [],
+                  notes: [],
+                  questions: [],
+                },
+              ],
+            }),
+        });
+        const runs = yield* watchRuns;
+        yield* runs.generate(service, reference);
+        const result = yield* runs.settled(service, reference);
+        assert.notStrictEqual(result.run?._tag, "Failed", JSON.stringify(result.run));
+        assert.strictEqual(result.guide?.headSha, repositories.upperSha);
+        assert.strictEqual(result.guide?.stops[0]?.title, "Bob's newer guide");
+        assert.strictEqual(result.guide?.createdBy?.displayName, "Bob");
+      }),
   );
 
   it.effect("includes settled overview threads after inline threads in settled review", () =>

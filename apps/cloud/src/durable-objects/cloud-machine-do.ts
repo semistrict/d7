@@ -19,15 +19,12 @@ import {
   TrimmedNonEmptyString,
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
-import {
-  DOCKYARD_PROTOCOL_VERSION,
-  WORKSTREAM_WATCH_PREFIX,
-  type Delivery,
-} from "@t3tools/contracts/dockyardProtocol";
+import { DOCKYARD_PROTOCOL_VERSION, type Delivery } from "@t3tools/contracts/dockyardProtocol";
 import {
   OrchestrationV2ShellSnapshotJson,
   OrchestrationV2ThreadProjectionJson,
 } from "@t3tools/contracts/orchestrationV2";
+import { ProjectMutation } from "@t3tools/contracts/project";
 import type {
   ProjectCloneSnapshot,
   ProjectCloneStartResult,
@@ -39,6 +36,8 @@ import type {
   RuntimeMode,
 } from "@t3tools/contracts/providerPolicy";
 import type { ProviderAuthMethod, ProviderAuthState } from "@t3tools/contracts/providerSetup";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
+import { requiredScopesForProjectMutation } from "@t3tools/contracts/settings";
 import type { SourceControlRepositoryInfo } from "@t3tools/contracts/sourceControl";
 import type { DoSqlStorage } from "@t3tools/shared/doSqliteClient";
 import { DurableObject } from "cloudflare:workers";
@@ -54,6 +53,7 @@ import {
   CLOUD_DO_AUTH_DESCRIPTOR,
   dispatchCloudDoCommand,
   DoWsRpcHub,
+  ensureCloudWorkspaceProject,
   executeCloudDoTurn,
   handleDoWsRpcMessage,
   makeCloudDoEnvironmentDescriptor,
@@ -86,6 +86,7 @@ import {
 import {
   buildCloudRepositoryIdentity,
   cloneGitHubRepoIntoVm,
+  deleteCloudProjectRepo,
   discoverCloudSourceControl,
   listCloudGitHubBranches,
   listCloudProjectRepos,
@@ -93,6 +94,7 @@ import {
   normalizeCloudCloneDestinationPath,
   readCloudProjectRepoByProjectId,
   readCloudProjectRepoByWorkspaceRoot,
+  readProjectGitHubToken,
   upsertCloudProjectRepo,
   type ParsedGitHubRepoSpec,
 } from "../lib/cloud-github-clone.ts";
@@ -137,7 +139,9 @@ import { createCloudPiWorkstreamExtension } from "../lib/cloud-pi-workstream-too
 import { decryptJson, encryptJson, randomToken } from "../lib/crypto.ts";
 import { formatCollaboratorPromptText } from "../lib/message-author.ts";
 import { verifyRequestDpop } from "../lib/session.ts";
-import type { WorkstreamThreadNews } from "../threads/WorkstreamThreads.ts";
+import { cloudThreadNews, readCloudThreadFacts } from "../threads/cloudThreadReports.ts";
+import type { WorkstreamOverviewsOrg } from "../threads/WorkstreamOverviews.ts";
+import type { WorkstreamThreadNews, WorkstreamThreadsOrg } from "../threads/WorkstreamThreads.ts";
 
 const encodeThreadProjectionJson = Schema.encodeSync(
   Schema.toCodecJson(OrchestrationV2ThreadProjectionJson),
@@ -203,6 +207,8 @@ const DEFAULT_SCOPE = AuthStandardClientScopes.join(" ");
 const ALLOWED_SCOPES = new Set<string>(AuthStandardClientScopes);
 const MAX_COLLAB_SOCKETS = 64;
 const USER_QUESTION_WAIT_MS = 20_000;
+/** For a command the user runs with `!`. */
+const SHELL_COMMAND_TIMEOUT_MS = 10 * 60_000;
 
 function parseValidatedScopes(
   rawScope: string,
@@ -224,13 +230,28 @@ function parseValidatedScopes(
   return unique;
 }
 
-function requiredScopeForRpcTag(tag: string): AuthEnvironmentScope | null {
+const decodeProjectMutation = Schema.decodeUnknownSync(Schema.toCodecJson(ProjectMutation));
+
+/** Null for a request that nobody may make. What a project mutation needs depends on what it changes. */
+function requiredScopesForRpc(
+  tag: string,
+  payload: unknown,
+): ReadonlyArray<AuthEnvironmentScope> | null {
   try {
-    return requiredScopeForRpcMethod(tag);
+    return tag === WS_METHODS.projectsMutate
+      ? requiredScopesForProjectMutation(decodeProjectMutation(payload))
+      : [requiredScopeForRpcMethod(tag)];
   } catch {
     return null;
   }
 }
+
+/** What becomes of a delegated task when its thread stops. */
+const DELEGATED_TASK_STATES: Partial<Record<DoWsRpcThreadLifecycleEvent["status"], string>> = {
+  idle: "result_available",
+  failed: "failed",
+  deleted: "cancelled",
+};
 
 type CollabRole = "owner" | "collaborate" | "view";
 interface CollabSocketAttachment {
@@ -318,8 +339,13 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
     string,
     { readonly runId: string | null; readonly resolve: (answers: ProviderUserInputAnswers) => void }
   >();
+  readonly #threadFactsDue = new Set<string>();
+  #tellingThreadFacts = false;
+  /** `${orgId} ${threadId}` of each link whose organization has the thread's latest facts. */
+  readonly #threadFactsTold = new Set<string>();
   readonly #projectClones = new Map<string, ProjectCloneSnapshot>();
-  readonly #cloneAttemptTokens = new Map<string, number>();
+  /** Of each project's latest clone. Aborting one cancels it. */
+  readonly #cloneAttempts = new Map<string, AbortController>();
   readonly #inFlightCloneTasks = new Map<string, Promise<void>>();
   readonly #lastCloneRequests = new Map<
     string,
@@ -654,7 +680,6 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
   #scheduledTaskRpcDeps(machine: CloudMachineRow): CloudScheduledTaskRpcDeps {
     return {
       sql: this.#sql,
-      getServerRuntime: () => this.#ensureServerRuntime(),
       getRpcContext: () => this.#makeRpcContext(machine),
       defaultProjectId: "cloud-do-workspace",
       getDefaultModelSelection: () => this.#defaultModelSelection(),
@@ -723,6 +748,22 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
     return this.env.LINUX_VM_DO.get(this.env.LINUX_VM_DO.idFromName(vmKey));
   }
 
+  /** Runs commands in the guest, whose git may read this machine's projects on GitHub. */
+  #linuxVmExec(stub: LinuxVmDoStub, piRunId?: string): DoAgentToolExec {
+    const expectedEpoch = this.#enrollmentEpoch;
+    const githubToken = async (repository: string) => {
+      const owner = this.#machine?.owner;
+      return owner ? readProjectGitHubToken(this.env, owner, this.#sql, repository) : null;
+    };
+    return {
+      exec: async (cmd, args, opts) => {
+        // A command after an unlink would start a new guest, which nobody would ever remove.
+        if (this.#enrollmentEpoch !== expectedEpoch) throw new Error("The machine was unlinked.");
+        return stub.exec(cmd, args, { githubToken, ...opts, ...(piRunId ? { piRunId } : {}) });
+      },
+    };
+  }
+
   #hasVm(): boolean {
     return registeredVmFactory !== null || this.env.LINUX_VM_DO !== undefined;
   }
@@ -739,16 +780,7 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
     }
     const stub = this.#linuxVmStub();
     if (stub) {
-      const p = Promise.resolve<DoAgentToolExec>({
-        exec: async (cmd, args, opts) => {
-          const res = await stub.exec(cmd, args, opts);
-          return {
-            exitCode: res.exitCode,
-            stdout: res.stdout,
-            stderr: res.stderr,
-          };
-        },
-      });
+      const p = Promise.resolve(this.#linuxVmExec(stub));
       this.#vmPromise = p;
       return p;
     }
@@ -876,6 +908,7 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
           lastSeenAt: new Date().toISOString(),
           protocol: DOCKYARD_PROTOCOL_VERSION,
           statusSeq: 1,
+          peerAccess: "off" as const,
         }
       : null;
   }
@@ -965,72 +998,93 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
     return projection ? machine.environment_id : null;
   }
 
-  async #reportThreadToWorkstreamOrgs(event: DoWsRpcThreadLifecycleEvent): Promise<void> {
-    const machine = this.#machine;
-    if (!machine) return;
-    const readOrgs = () =>
-      Array.from(
-        new Set([
-          ...this.ctx.storage.sql
-            .exec<{ org_id: string }>(
-              "SELECT org_id FROM d7_cloud_do_coordinator_orgs WHERE thread_id = ?",
-              event.threadId,
-            )
-            .toArray()
-            .map((r) => r.org_id),
-          ...this.ctx.storage.sql
-            .exec<{ org_id: string }>(
-              "SELECT org_id FROM d7_cloud_do_workstream_threads WHERE thread_id = ?",
-              event.threadId,
-            )
-            .toArray()
-            .map((r) => r.org_id),
-        ]),
-      );
-    let orgIds = readOrgs();
-    if (orgIds.length === 0) {
-      await this.workstreamsChanged(machine.owner).catch(() => {});
-      orgIds = readOrgs();
-    }
-    if (orgIds.length === 0) return;
+  /** The organizations with this thread in a workstream. */
+  #workstreamOrgIdsOf(threadId: string): ReadonlyArray<string> {
+    return this.ctx.storage.sql
+      .exec<{ org_id: string }>(
+        `SELECT org_id FROM d7_cloud_do_coordinator_orgs WHERE thread_id = ?
+         UNION SELECT org_id FROM d7_cloud_do_workstream_threads WHERE thread_id = ?`,
+        threadId,
+        threadId,
+      )
+      .toArray()
+      .map(({ org_id }) => org_id);
+  }
 
-    const runtime = this.#ensureServerRuntime();
-    const projection = await runtime.runPromise(
+  #threadShell(threadId: string) {
+    return this.#ensureServerRuntime().runPromise(
       Effect.gen(function* () {
         const projections = yield* ProjectionStore.ProjectionStoreV2;
-        return yield* projections.getThreadProjection(event.threadId);
+        return yield* projections.getThreadShell(ThreadId.make(threadId));
       }),
     );
-    const title = event.title ?? projection?.thread.title ?? "";
-    const branch = event.branch ?? projection?.thread.branch ?? null;
-    const news: WorkstreamThreadNews = {
-      status: event.status,
-      ...(event.deliveryId?.startsWith(WORKSTREAM_WATCH_PREFIX)
-        ? { fromWatch: true as const }
-        : {}),
-      finishedAt: event.status === "idle" ? (event.finishedAt ?? Date.now()) : null,
-      ...(title
-        ? {
-            about: {
-              title,
-              branch,
-              pullRequests: [],
-            },
-          }
-        : {}),
-    };
-    const machineId = await this.#resolveMachineId(machine.owner);
+  }
+
+  async #reportThreadToWorkstreamOrgs(
+    threadId: ThreadId,
+    event?: DoWsRpcThreadLifecycleEvent | "merged",
+  ): Promise<void> {
+    const machine = this.#machine;
+    if (!machine) return;
+    let orgIds = this.#workstreamOrgIdsOf(threadId);
+    if (orgIds.length === 0) {
+      await this.workstreamsChanged(machine.owner).catch(() => {});
+      orgIds = this.#workstreamOrgIdsOf(threadId);
+    }
+    if (orgIds.length === 0) return;
+    const news = cloudThreadNews(await this.#threadShell(threadId), event);
     await Promise.allSettled(
-      orgIds.map((org_id) => {
-        const org = orgStub(this.env, org_id) as unknown as {
-          recordWorkstreamThread: (
-            owner: string,
-            threadId: string,
-            news: WorkstreamThreadNews,
-            machineId?: string,
-          ) => Promise<void>;
-        };
-        return org.recordWorkstreamThread(machine.owner, event.threadId, news, machineId);
+      orgIds.map((orgId) => this.#tellThreadNews(machine.owner, orgId, threadId, news)),
+    );
+    this.#tellThreadFactsSoon([threadId]);
+  }
+
+  async #tellThreadNews(
+    owner: string,
+    orgId: string,
+    threadId: string,
+    news: WorkstreamThreadNews,
+  ): Promise<void> {
+    const org = orgStub(this.env, orgId) as unknown as WorkstreamThreadsOrg;
+    await org.recordWorkstreamThread(owner, threadId, news, await this.#resolveMachineId(owner));
+  }
+
+  /** Call once the organizations have the news of these threads, without which they take no facts. */
+  #tellThreadFactsSoon(threadIds: Iterable<string>): void {
+    for (const threadId of threadIds) this.#threadFactsDue.add(threadId);
+    if (!this.#tellingThreadFacts) this.ctx.waitUntil(this.#tellThreadFacts());
+  }
+
+  /** One thread at a time, since each costs a read of its whole conversation. */
+  async #tellThreadFacts(): Promise<void> {
+    this.#tellingThreadFacts = true;
+    try {
+      // Also reaches the threads that are added in the meantime.
+      for (const threadId of this.#threadFactsDue) {
+        this.#threadFactsDue.delete(threadId);
+        await this.#tellFactsOfThread(threadId).catch(() => {});
+      }
+    } finally {
+      this.#tellingThreadFacts = false;
+    }
+  }
+
+  async #tellFactsOfThread(threadId: string): Promise<void> {
+    const owner = this.#machine?.owner;
+    const thread = owner === undefined ? null : await this.#threadShell(threadId);
+    if (owner === undefined || thread === null) return;
+    const facts = await this.#ensureServerRuntime().runPromise(readCloudThreadFacts(thread));
+    if (facts === null) return;
+    await Promise.all(
+      this.#workstreamOrgIdsOf(threadId).map(async (orgId) => {
+        const org = orgStub(this.env, orgId) as unknown as WorkstreamOverviewsOrg;
+        const link = `${orgId} ${threadId}`;
+        try {
+          await org.recordWorkstreamThreadFacts(owner, [{ threadId, facts }]);
+          this.#threadFactsTold.add(link);
+        } catch {
+          this.#threadFactsTold.delete(link);
+        }
       }),
     );
   }
@@ -1074,47 +1128,21 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
         );
       }
     });
-    const machineId = await this.#resolveMachineId(owner);
+    // A thread linked again later starts without facts.
+    const links = new Set(linkedEntries.map(({ orgId, threadId }) => `${orgId} ${threadId}`));
+    for (const link of this.#threadFactsTold) {
+      if (!links.has(link)) this.#threadFactsTold.delete(link);
+    }
+    const untold = new Set<string>();
     await Promise.allSettled(
       linkedEntries.map(async ({ orgId, threadId }) => {
-        const shellThread = threadById.get(threadId);
-        if (!shellThread) return;
-        const status: WorkstreamThreadNews["status"] =
-          shellThread.deletedAt !== null
-            ? "deleted"
-            : shellThread.archivedAt !== null
-              ? "archived"
-              : shellThread.settledAt !== null
-                ? "settled"
-                : shellThread.status === "running" ||
-                    shellThread.status === "queued" ||
-                    shellThread.status === "preparing" ||
-                    shellThread.status === "starting" ||
-                    shellThread.status === "waiting"
-                  ? "working"
-                  : shellThread.status === "failed"
-                    ? "failed"
-                    : "idle";
-        const news: WorkstreamThreadNews = {
-          status,
-          finishedAt: status === "idle" ? shellThread.updatedAt.epochMilliseconds : null,
-          about: {
-            title: shellThread.title,
-            branch: shellThread.branch,
-            pullRequests: [],
-          },
-        };
-        const org = orgStub(this.env, orgId) as unknown as {
-          recordWorkstreamThread: (
-            owner: string,
-            threadId: string,
-            news: WorkstreamThreadNews,
-            machineId?: string,
-          ) => Promise<void>;
-        };
-        await org.recordWorkstreamThread(owner, threadId, news, machineId);
+        const thread = threadById.get(threadId);
+        if (!thread) return;
+        await this.#tellThreadNews(owner, orgId, threadId, cloudThreadNews(thread));
+        if (!this.#threadFactsTold.has(`${orgId} ${threadId}`)) untold.add(threadId);
       }),
     );
+    this.#tellThreadFactsSoon(untold);
   }
 
   async refreshWorkstreamThreads(owner: string): Promise<void> {
@@ -1145,24 +1173,8 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
     if (seqMatch?.[1]) {
       const upToSeq = Number.parseInt(seqMatch[1], 10);
       if (Number.isFinite(upToSeq)) {
-        const orgIds = new Set<string>([
-          ...this.ctx.storage.sql
-            .exec<{ org_id: string }>(
-              "SELECT org_id FROM d7_cloud_do_coordinator_orgs WHERE thread_id = ?",
-              threadId,
-            )
-            .toArray()
-            .map((r) => r.org_id),
-          ...this.ctx.storage.sql
-            .exec<{ org_id: string }>(
-              "SELECT org_id FROM d7_cloud_do_workstream_threads WHERE thread_id = ?",
-              threadId,
-            )
-            .toArray()
-            .map((r) => r.org_id),
-        ]);
         await Promise.allSettled(
-          [...orgIds].map((org_id) => {
+          this.#workstreamOrgIdsOf(threadId).map((org_id) => {
             const org = orgStub(this.env, org_id) as unknown as {
               acknowledgeCoordinatorEvents?: (
                 wsId: string,
@@ -1279,6 +1291,61 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
     }).catch(() => {});
   }
 
+  async settleWorkstreamThread(
+    owner: string,
+    threadId: string,
+    _workstreamId: string,
+    options?: { readonly requestedAt?: string },
+  ): Promise<{ readonly queued: boolean; readonly reason?: string }> {
+    const machine = this.#machine;
+    if (!machine || machine.owner !== owner) {
+      return { queued: false, reason: "owner_mismatch" };
+    }
+    try {
+      const runtime = this.#ensureServerRuntime();
+      const shell = await runtime.runPromise(
+        Effect.gen(function* () {
+          const projections = yield* ProjectionStore.ProjectionStoreV2;
+          return yield* projections.getThreadShell(ThreadId.make(threadId));
+        }),
+      );
+      if (
+        !shell ||
+        shell.deletedAt !== null ||
+        shell.archivedAt !== null ||
+        shell.settledAt !== null
+      ) {
+        return { queued: true };
+      }
+      if (shell.activeRunId !== null) {
+        return { queued: false, reason: "thread_working" };
+      }
+      const requestedAtMs =
+        options?.requestedAt !== undefined ? Date.parse(options.requestedAt) : Number.NaN;
+      if (Number.isFinite(requestedAtMs)) {
+        const latestActivityMs = Math.max(
+          shell.latestRunRequestedAt?.epochMilliseconds ?? 0,
+          shell.latestRunStartedAt?.epochMilliseconds ?? 0,
+          shell.latestRunCompletedAt?.epochMilliseconds ?? 0,
+          shell.latestUserMessageAt?.epochMilliseconds ?? 0,
+          shell.unsettledAt?.epochMilliseconds ?? 0,
+        );
+        if (latestActivityMs > requestedAtMs) {
+          return { queued: false, reason: "thread_resumed" };
+        }
+      }
+      const rpcCtx = this.#makeRpcContext(machine);
+      await dispatchCloudDoCommand(rpcCtx, {
+        type: "thread.settle",
+        commandId: `cmd-close-ws-settle-${crypto.randomUUID().slice(0, 12)}`,
+        threadId,
+      });
+      return { queued: true };
+    } catch {
+      return { queued: false, reason: "dispatch_failed" };
+    }
+  }
+
   async startWorkstreamCoordinator(
     owner: string,
     input: {
@@ -1299,24 +1366,7 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
     if (!machine || machine.owner !== owner) return { started: false };
     try {
       const rpcCtx = this.#makeRpcContext(machine);
-      const runtime = this.#ensureServerRuntime();
-      const existingProj = await runtime.runPromise(
-        Effect.gen(function* () {
-          const store = yield* ProjectStore.ProjectStoreV2;
-          const all = yield* store.list();
-          return all[0]?.projectId ?? null;
-        }),
-      );
-      const projectId = existingProj ?? "proj-cloud-workspace";
-      if (!existingProj) {
-        await dispatchCloudDoCommand(rpcCtx, {
-          type: "project.create",
-          commandId: `cmd-coord-proj-${crypto.randomUUID().slice(0, 12)}`,
-          projectId,
-          title: "Cloud Workspace",
-          workspaceRoot: "/home/agent/workspace",
-        });
-      }
+      const projectId = await ensureCloudWorkspaceProject(rpcCtx);
       const defaultModel = parseCloudPiModelSlug(input.modelSelection?.model, {
         env: this.env,
         hasCodexOAuth: readCodexAccountLabel(this.#sql) !== null,
@@ -1482,7 +1532,8 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
     }
     this.#runningRunIds.clear();
     this.#projectClones.clear();
-    this.#cloneAttemptTokens.clear();
+    for (const attempt of this.#cloneAttempts.values()) attempt.abort();
+    this.#cloneAttempts.clear();
     this.#inFlightCloneTasks.clear();
     this.#lastCloneRequests.clear();
 
@@ -1910,9 +1961,7 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
     const extensions: Extension[] = [];
     const getActiveThreadId = () => String(input.threadId);
     const activeRunId = String(input.runId);
-    const getVm = async (): Promise<DoAgentToolExec> => ({
-      exec: (cmd, args, opts) => vm.exec(cmd, args, { ...opts, piRunId: activeRunId }),
-    });
+    const getVm = async () => this.#linuxVmExec(vm, activeRunId);
     let sequence = 0;
     const activeToolIds = new Map<string, string>();
     const onToolStart = (call: { name: string; input: string }) => {
@@ -2048,6 +2097,9 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
     extensions.push(
       createCloudPiForgeExtension({
         env: this.env,
+        onPullRequestMerged: () => {
+          this.ctx.waitUntil(this.#reportThreadToWorkstreamOrgs(input.threadId, "merged"));
+        },
         getOwner: () => this.#machine?.owner ?? null,
         canMutate,
         onToolStart,
@@ -2198,7 +2250,7 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
       const t0 = performance.now();
       const res = await vm.exec("/bin/bash", ["-c", command], {
         cwd: threadWorkspace.workspaceRoot,
-        timeout: 25_000,
+        timeout: SHELL_COMMAND_TIMEOUT_MS,
       });
       const elapsedMs = Math.round(performance.now() - t0);
       const parts: Array<string> = [];
@@ -2406,7 +2458,6 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
     await this.#reconcileUndeliveredUserAnswers(machine);
     await runDueCloudScheduledTasks({
       sql: this.#sql,
-      runtime: this.#ensureServerRuntime(),
       rpcCtx: this.#makeRpcContext(machine),
       onScheduledTasksChanged: () => this.#broadcastScheduledTasks(),
     }).catch(() => null);
@@ -2415,7 +2466,8 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
   }
 
   async #notifyDelegatedTaskLifecycle(event: DoWsRpcThreadLifecycleEvent): Promise<void> {
-    if (event.status !== "idle" && event.status !== "failed") return;
+    const nextState = DELEGATED_TASK_STATES[event.status];
+    if (nextState === undefined) return;
     const rows = this.ctx.storage.sql
       .exec<{
         task_id: string;
@@ -2438,8 +2490,8 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
       }),
     );
     const lastAssistant = [...(proj?.messages ?? [])].reverse().find((m) => m.role === "assistant");
-    const summary = lastAssistant?.text ?? (event.status === "failed" ? "(failed)" : "(completed)");
-    const nextState = event.status === "failed" ? "failed" : "result_available";
+    const summary =
+      lastAssistant?.text ?? `(${event.status === "idle" ? "completed" : event.status})`;
     this.ctx.storage.sql.exec(
       "UPDATE d7_cloud_do_delegated_tasks SET work_state = ?, summary = ?, updated_at = ? WHERE task_id = ?",
       nextState,
@@ -2629,46 +2681,47 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
     this.#wsHub.broadcastProjectClones([...this.#projectClones.values()]);
   }
 
+  #forgetProjectRepo(projectId: string): void {
+    this.#cloneAttempts.get(projectId)?.abort();
+    this.#cloneAttempts.delete(projectId);
+    this.#lastCloneRequests.delete(projectId);
+    deleteCloudProjectRepo(this.#sql, projectId);
+    if (this.#projectClones.delete(projectId)) {
+      this.#wsHub.broadcastProjectClones([...this.#projectClones.values()]);
+    }
+  }
+
+  #startCloneAttempt(projectId: string): AbortController {
+    this.#cloneAttempts.get(projectId)?.abort();
+    const attempt = new AbortController();
+    this.#cloneAttempts.set(projectId, attempt);
+    return attempt;
+  }
+
   #runBackgroundVmClone(
     machine: CloudMachineRow,
     input: {
       readonly projectId: ProjectId;
-      readonly attemptToken: number;
+      readonly signal: AbortSignal;
       readonly workspaceRoot: string;
       readonly destinationPath: string;
       readonly spec: ParsedGitHubRepoSpec;
       readonly defaultBranch: string | null;
       readonly repository: SourceControlRepositoryInfo;
       readonly startedAt: IsoDateTime;
-      readonly cleanDestinationFirst?: boolean;
     },
   ): void {
     const projectIdStr = String(input.projectId);
-    const expectedEpoch = this.#enrollmentEpoch;
+    const { signal } = input;
     const prevTask = this.#inFlightCloneTasks.get(projectIdStr) ?? Promise.resolve();
-    const isCurrentAttempt = () =>
-      this.#enrollmentEpoch === expectedEpoch &&
-      this.#machine !== undefined &&
-      this.#cloneAttemptTokens.get(projectIdStr) === input.attemptToken;
-
-    const cleanupPartialCheckout = async (vm: DoAgentToolExec) => {
-      await vm
-        .exec("rm", ["-rf", "--", input.destinationPath], { timeout: 15_000 })
-        .catch(() => {});
-    };
 
     const task = prevTask
       .catch(() => {})
       .then(async () => {
-        if (!isCurrentAttempt()) return;
-        let vm: DoAgentToolExec | null = null;
+        if (signal.aborted) return;
         try {
-          vm = await this.#getVm();
-          if (!isCurrentAttempt()) return;
-          if (input.cleanDestinationFirst) {
-            await cleanupPartialCheckout(vm);
-            if (!isCurrentAttempt()) return;
-          }
+          const vm = await this.#getVm();
+          if (signal.aborted) return;
           this.#emitProjectCloneSnapshot({
             projectId: input.projectId,
             remoteUrl: TrimmedNonEmptyString.make(input.spec.httpsUrl),
@@ -2683,20 +2736,16 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
             endedAt: null,
             sequence: NonNegativeInt.make(++this.#projectCloneSeq),
           });
-          const cloneRes = await cloneGitHubRepoIntoVm({
+          await cloneGitHubRepoIntoVm({
             vm,
-            linuxVmStub: registeredVmFactory ? null : this.#linuxVmStub(),
             env: this.env,
             ownerUserId: machine.owner,
-            httpsUrl: input.spec.httpsUrl,
             destinationPath: input.destinationPath,
             spec: input.spec,
             ref: input.defaultBranch,
+            signal,
           });
-          if (!isCurrentAttempt()) {
-            await cleanupPartialCheckout(vm);
-            return;
-          }
+          if (signal.aborted) return;
           upsertCloudProjectRepo(this.#sql, {
             projectId: projectIdStr,
             workspaceRoot: input.workspaceRoot,
@@ -2712,7 +2761,7 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
             phase: "done",
             stage: "checkout",
             percent: 100,
-            detail: cloneRes.detail ?? null,
+            detail: null,
             error: null,
             startedAt: input.startedAt,
             endedAt: IsoDateTime.make(new Date().toISOString()),
@@ -2720,10 +2769,7 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
           });
           await broadcastShellUpdate(this.#makeRpcContext(machine)).catch(() => {});
         } catch (err) {
-          if (!isCurrentAttempt()) {
-            if (vm) await cleanupPartialCheckout(vm);
-            return;
-          }
+          if (signal.aborted) return;
           const message = (err instanceof Error ? err.message : String(err)).slice(0, 1000);
           this.#emitProjectCloneSnapshot({
             projectId: input.projectId,
@@ -2788,10 +2834,8 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
           const vm = await this.#getVm();
           await cloneGitHubRepoIntoVm({
             vm,
-            linuxVmStub: registeredVmFactory ? null : this.#linuxVmStub(),
             env: this.env,
             ownerUserId: machine.owner,
-            httpsUrl: lookedUp.spec.httpsUrl,
             destinationPath,
             spec: lookedUp.spec,
             ref: lookedUp.defaultBranch,
@@ -2863,8 +2907,7 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
         }
 
         const startedAt = IsoDateTime.make(new Date().toISOString());
-        const attemptToken = (this.#cloneAttemptTokens.get(projectIdStr) ?? 0) + 1;
-        this.#cloneAttemptTokens.set(projectIdStr, attemptToken);
+        const { signal } = this.#startCloneAttempt(projectIdStr);
         this.#lastCloneRequests.set(projectIdStr, {
           workspaceRoot,
           destinationPath,
@@ -2891,7 +2934,7 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
           await broadcastShellUpdate(rpcCtx).catch(() => {});
           this.#runBackgroundVmClone(machine, {
             projectId: resolvedProjectId,
-            attemptToken,
+            signal,
             workspaceRoot,
             destinationPath,
             spec: lookedUp.spec,
@@ -2936,8 +2979,7 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
         if (!current || current.phase !== "running") {
           return { applied: false };
         }
-        // Invalidate the active attempt token so any in-flight VM clone discards its output and cleans up.
-        this.#cloneAttemptTokens.set(projectId, (this.#cloneAttemptTokens.get(projectId) ?? 0) + 1);
+        this.#cloneAttempts.get(projectId)?.abort();
         this.#emitProjectCloneSnapshot({
           ...current,
           phase: "cancelled",
@@ -2956,8 +2998,7 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
         }
         const resolvedProjectId = ProjectId.make(projectId);
         const startedAt = IsoDateTime.make(new Date().toISOString());
-        const attemptToken = (this.#cloneAttemptTokens.get(projectId) ?? 0) + 1;
-        this.#cloneAttemptTokens.set(projectId, attemptToken);
+        const { signal } = this.#startCloneAttempt(projectId);
         if (this.#hasVm()) {
           this.#emitProjectCloneSnapshot({
             projectId: resolvedProjectId,
@@ -2975,14 +3016,13 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
           });
           this.#runBackgroundVmClone(machine, {
             projectId: resolvedProjectId,
-            attemptToken,
+            signal,
             workspaceRoot: last.workspaceRoot,
             destinationPath: last.destinationPath,
             spec: last.spec,
             defaultBranch: last.defaultBranch,
             repository: last.repository,
             startedAt,
-            cleanDestinationFirst: true,
           });
         } else {
           upsertCloudProjectRepo(this.#sql, {
@@ -3032,6 +3072,7 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
       sourceControl: this.#sourceControlHandler(machine),
       getProjectRepositoryIdentity: (projectId, workspaceRoot) =>
         this.#getProjectRepositoryIdentity(projectId, workspaceRoot),
+      onProjectDeleted: (projectId) => this.#forgetProjectRepo(projectId),
       getVcsStatus: async (cwd) => {
         const repo = this.#findRepoByCwd(cwd);
         if (!repo) {
@@ -3340,12 +3381,15 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
       },
       onThreadLifecycle: (event) => {
         const work = Promise.allSettled([
-          this.#reportThreadToWorkstreamOrgs(event),
+          this.#reportThreadToWorkstreamOrgs(event.threadId, event),
           this.#notifyDelegatedTaskLifecycle(event),
         ]);
         if (typeof this.ctx.waitUntil === "function") {
           this.ctx.waitUntil(work);
         }
+      },
+      onUserInputRequestChanged: (threadId) => {
+        this.ctx.waitUntil(this.#reportThreadToWorkstreamOrgs(threadId).catch(() => {}));
       },
       onThreadProjectionUpdated: (threadId, snapshot) => {
         this.#broadcastCollabSnapshot(String(threadId), snapshot);
@@ -3416,13 +3460,13 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
           Date.now(),
         );
       },
-      checkRpcAccess: (ws, tag) => {
+      checkRpcAccess: (ws, tag, payload) => {
         if (typeof ws.deserializeAttachment !== "function") return true;
         const att = ws.deserializeAttachment() as { grantedScopes?: ReadonlyArray<string> } | null;
         if (!att || !Array.isArray(att.grantedScopes)) return true;
-        const required = requiredScopeForRpcTag(tag);
-        if (!required) return false;
-        return att.grantedScopes.includes(required);
+        const { grantedScopes } = att;
+        const required = requiredScopesForRpc(tag, payload);
+        return required !== null && required.every((scope) => grantedScopes.includes(scope));
       },
       getScheduledTasks: () => this.#listContractScheduledTasks(),
       scheduledTasks: {

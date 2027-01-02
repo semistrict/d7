@@ -33,6 +33,18 @@ const threeStopGuide: PullRequestReviewGuide = {
   headSha: "head",
   generatedAt: "2026-11-07T00:00:00.000Z",
   modelSelection: { instanceId: "codex", model: "gpt-6.1-sol" } as never,
+  createdBy: {
+    userId: "u_alice",
+    displayName: "Alice",
+    login: "alice",
+  },
+  agent: {
+    provider: "codex",
+    providerLabel: "Codex",
+    model: "gpt-6.1-sol",
+    modelLabel: "GPT-6.1 Sol",
+    options: { reasoningEffort: "high" },
+  },
   stops: ["First", "Second", "Third"].map((title) => ({
     title,
     summary: `Prose for the ${title.toLowerCase()} stop.`,
@@ -116,6 +128,8 @@ it("steps with J and K beside a chat, also after a stop button or while the chat
     </>
   );
   await using screen = await render(tree(true));
+  await expect.element(screen.getByText("Alice")).toBeVisible();
+  await expect.element(screen.getByText("Codex · GPT-6.1 Sol (high)")).toBeVisible();
 
   await userEvent.keyboard("j");
   await expect.element(screen.getByText("Prose for the second stop.")).toBeVisible();

@@ -2,7 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { guestLinkEnd, guestLinkStatus } from "@t3tools/client-runtime/shared-threads";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import { Link } from "@tanstack/react-router";
+import { ThreadLink } from "../entityLinks/EntityLink";
 import { useMessages } from "gt-react";
 
 import { useNowMinute } from "~/hooks/useNowMinute";
@@ -40,14 +40,15 @@ export function SharedThreadsSettings({
           <SettingsRow
             key={threadId}
             title={
-              <Link
-                to="/$environmentId/$threadId"
-                params={{ environmentId, threadId }}
+              <ThreadLink
+                environmentId={environmentId}
+                threadId={threadId}
+                title={title}
                 dir={textDirection(title)}
                 className="underline-offset-2 hover:underline"
               >
                 {title}
-              </Link>
+              </ThreadLink>
             }
             description={[
               guestLinkStatus(guestName, m),

@@ -47,6 +47,7 @@ import {
   type ReactNode,
 } from "react";
 
+import { RichText } from "../RichText";
 import { requestConfirmDialog } from "../../confirmDialog";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { useOwnerWindow } from "../../lib/ownerWindow";
@@ -699,7 +700,7 @@ export function WorkflowRunFeed({
                     sub={<RelativeLabel value={run.endedAt ?? run.updatedAt} />}
                   />
                   {run.status !== "completed" && run.detail ? (
-                    <p className="mt-3 text-sm break-words whitespace-pre-wrap">{run.detail}</p>
+                    <RichText text={run.detail} literal className="mt-3 text-sm" />
                   ) : null}
                   <ResultLines lines={resultLines} />
                 </FeedCard>
@@ -1869,10 +1870,10 @@ function WorkflowAgentCard({
         }
       />
       {beat.status === "failed" && beat.detail ? (
-        <p className="mt-3 flex gap-1.5 text-sm text-destructive">
+        <div className="mt-3 flex gap-1.5 text-sm text-destructive">
           <CircleAlertIcon className="mt-0.5 size-3.5 shrink-0" />
-          <span className="break-words whitespace-pre-wrap">{beat.detail}</span>
-        </p>
+          <RichText text={beat.detail} literal className="leading-normal text-inherit" />
+        </div>
       ) : null}
       {summary.said === null ? null : (
         // Set off from the head, so headings in the reply read as the agent's, not the page's.
@@ -1951,7 +1952,7 @@ function WorkflowPauseCard({
           </Button>
         }
       />
-      {reason ? <p className="mt-3 text-sm break-words whitespace-pre-wrap">{reason}</p> : null}
+      {reason ? <RichText text={reason} literal className="mt-3 text-sm" /> : null}
       {kept ? (
         <p className="mt-2 text-xs text-muted-foreground">
           <T>Only the failed step runs again; what finished before it is kept.</T>

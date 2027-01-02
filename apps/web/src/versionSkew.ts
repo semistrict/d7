@@ -82,10 +82,19 @@ export function resolveVersionMismatch(
   };
 }
 
+export function isCloudManagedEnvironment(
+  serverConfig: Pick<ServerConfig, "environment"> | null | undefined,
+): boolean {
+  return serverConfig?.environment.capabilities.cloudManaged === true;
+}
+
 export function resolveServerConfigVersionMismatch(
   serverConfig: Pick<ServerConfig, "environment"> | null | undefined,
   resolve: MessageResolver = mSource,
 ): VersionMismatch | null {
+  if (isCloudManagedEnvironment(serverConfig)) {
+    return null;
+  }
   return resolveVersionMismatch(serverConfig?.environment.serverVersion, APP_VERSION, resolve);
 }
 

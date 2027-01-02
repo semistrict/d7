@@ -1,10 +1,13 @@
 import {
   EnvironmentId,
   NodeId,
+  ProjectId,
+  RunId,
   RuntimeRequestId,
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
+import { UserQuestionId, type UserQuestionRecord } from "@t3tools/contracts/userQuestion";
 import { PROVIDER_SEND_TURN_MAX_ATTACHMENTS } from "@t3tools/contracts/chatAttachment";
 import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
 import {
@@ -20,6 +23,13 @@ vi.mock(import("../ChatMarkdown"), async (importOriginal) => ({
   default: (({ text }: { text: string }) => <p>{text}</p>) as never,
 }));
 
+vi.mock(import("../../state/session"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  useEnvironmentScope: (() => true) as never,
+}));
+
+import "~/index.css";
+
 import { act, fakeTimers, render } from "../../../test/render";
 import { threadContextRecord } from "@t3tools/shared/composerContextReferences";
 import { DraftId, useComposerDraftStore } from "../../composerDraftStore";
@@ -28,6 +38,7 @@ import { formatInlineContextReference } from "@t3tools/client-runtime/composer-e
 import { questionAttachmentDraftId } from "../../questionAttachments";
 import { makeThreadProjectionFixture } from "../../test-fixtures";
 import { ComposerPendingUserInputPanel } from "./ComposerPendingUserInputPanel";
+import { UserQuestionDetailDialog } from "./UserQuestionDetailDialog";
 import { pendingDraftWork } from "./pendingDraftWork";
 import { usePendingThreadRequests, usePendingUserInputDraft } from "./usePendingThreadRequests";
 
@@ -545,4 +556,114 @@ it("keeps multi-select options and Other text together without displacing typed 
 
   const threadDraft = { environmentId, threadId: projection.thread.id };
   expect(useComposerDraftStore.getState().getComposerDraft(threadDraft)?.prompt ?? "").toBe("");
+});
+
+it("steps through multi-question UserQuestionDetailDialog with Next/Previous, inline Other typing, and single-select auto-advance", async () => {
+  const record: UserQuestionRecord = {
+    id: UserQuestionId.make("uq:dialog-step-test"),
+    threadId: threadRef.threadId,
+    projectId: ProjectId.make("project-1"),
+    threadTitle: "Mobile web voice input",
+    runId: RunId.make("run-1"),
+    nodeId: NodeId.make("node-1"),
+    requestId: RuntimeRequestId.make("req:dialog-step-test"),
+    status: "awaiting_user",
+    questions: [
+      {
+        id: "scope",
+        header: "Scope",
+        question: "How wide should the scope be?",
+        options: [
+          { label: "Mobile web only", description: "Focused on mobile web", recommended: true },
+          { label: "Mobile + desktop web", description: "Both surfaces" },
+        ],
+        multiSelect: false,
+      },
+      {
+        id: "destinations",
+        header: "Destinations",
+        question: "Where should transcripts land?",
+        options: [
+          { label: "Composer", description: "Insert into composer" },
+          { label: "Auto-send", description: "Send immediately" },
+        ],
+        multiSelect: false,
+      },
+      {
+        id: "audio",
+        header: "Raw audio UX",
+        question: "How should raw audio behave?",
+        options: [
+          { label: "Keep local", description: "Discard after transcription" },
+          { label: "Attach clip", description: "Also attach audio" },
+        ],
+        multiSelect: true,
+      },
+    ],
+    waitingReason: "Waiting on your direction before planning.",
+    inactiveAt: null,
+    assumption: null,
+    answer: null,
+    acceptedAt: null,
+    dismissedAt: null,
+    createdAt: "2026-10-09T00:00:00.000Z",
+    updatedAt: "2026-10-09T00:00:00.000Z",
+  };
+
+  await using screen = await render(
+    <UserQuestionDetailDialog
+      target={{
+        kind: "record",
+        environmentId: threadRef.environmentId,
+        question: record,
+        showThreadLink: false,
+      }}
+      onClose={() => {}}
+    />,
+  );
+
+  // Q1 starts with a disabled Next question button instead of Submit.
+  const nextButton = screen.getByRole("button", { name: "Next question" });
+  await expect.element(nextButton).toBeDisabled();
+  await expect.element(screen.getByText("1/3")).toBeVisible();
+
+  // Typing in the inline "Other" option enables Next question and advances to Q2.
+  const otherInput = screen.getByRole("textbox", { name: "Other: type your own answer…" });
+  await userEvent.click(otherInput);
+  await userEvent.type(otherInput, "Start with mobile web");
+  await expect.element(nextButton).toBeEnabled();
+  await userEvent.click(nextButton);
+
+  await expect
+    .element(screen.getByRole("group", { name: "Where should transcripts land?" }))
+    .toBeVisible();
+  await expect.element(screen.getByText("2/3")).toBeVisible();
+  await expect.element(screen.getByRole("button", { name: "Previous" })).toBeVisible();
+
+  // Picking a single-select option on Q2 auto-advances to Q3.
+  using _timers = fakeTimers();
+  await userEvent.click(screen.getByRole("button", { name: /Composer/ }));
+  await act(() => vi.advanceTimersByTime(200));
+
+  await expect
+    .element(screen.getByRole("group", { name: "How should raw audio behave?" }))
+    .toBeVisible();
+  await expect.element(screen.getByText("3/3")).toBeVisible();
+
+  // Last question shows Submit answers (enabled for optional multi-select) and Previous works.
+  await expect.element(screen.getByRole("button", { name: "Submit answers" })).toBeEnabled();
+  await userEvent.click(screen.getByRole("button", { name: "Previous" }));
+  await expect
+    .element(screen.getByRole("group", { name: "Where should transcripts land?" }))
+    .toBeVisible();
+
+  // Focusing empty Other keeps the selected preset honest and Enter does not advance with empty Other.
+  const composerOption = screen.getByRole("button", { name: /Composer/ });
+  const q2Other = screen.getByRole("textbox", { name: "Other: type your own answer…" });
+  await userEvent.click(q2Other);
+  await expect.element(composerOption).toHaveAttribute("aria-pressed", "true");
+  await userEvent.keyboard("{Enter}");
+  await expect
+    .element(screen.getByRole("group", { name: "Where should transcripts land?" }))
+    .toBeVisible();
 });

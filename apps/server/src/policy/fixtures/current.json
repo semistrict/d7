@@ -17,6 +17,7 @@
     "branchNameInstructions": { "value": "", "locked": true },
     "branchNamePrefix": { "value": "corp", "locked": false },
     "branchNamingMode": { "value": "static", "locked": true },
+    "cloudPeerAccess": { "value": "full-access", "locked": true },
     "cloudSpeechCredentials": {
       "value": { "openai": "", "xai": "", "openrouter": "", "elevenlabs": "" },
       "locked": true

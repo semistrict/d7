@@ -1003,6 +1003,8 @@ type SidebarThreadRowProps = {
   snoozedUntil: string | null;
   wokeAt: string | null;
   isActive: boolean;
+  workstreamHighlight?: "active" | "peer" | undefined;
+  workstreamTint?: string | undefined;
   // Set on the active row only; scrolls it into view when a reveal is owed.
   revealRef?: ((row: HTMLElement, threadKey: string) => (() => void) | undefined) | undefined;
   // Unlike isActive, never true for the ancestor standing in for an open
@@ -1420,25 +1422,52 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     }
   };
 
+  const effectiveWorkstreamHighlight =
+    props.workstreamTint === undefined
+      ? undefined
+      : props.isActive && props.workstreamHighlight === "active"
+        ? "active"
+        : !props.isActive &&
+            !isSelected &&
+            props.sweepAction === null &&
+            props.workstreamHighlight === "peer"
+          ? "peer"
+          : undefined;
+  const workstreamRowStyle: CSSProperties | undefined =
+    effectiveWorkstreamHighlight !== undefined && props.workstreamTint !== undefined
+      ? ({ "--workstream-tint": props.workstreamTint } as CSSProperties)
+      : undefined;
+  const recedeWorkingContentClassName =
+    !props.sortable?.isDragging && shouldRecede && (status === "preparing" || status === "working")
+      ? "opacity-70 transition-opacity group-hover/sidebar-row:opacity-100 group-focus-within/sidebar-row:opacity-100 motion-reduce:transition-none"
+      : undefined;
+
   const rowSurfaceClassName = cn(
     "group/sidebar-row relative w-full cursor-pointer overflow-hidden rounded-md text-left outline-none select-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
     variantAction === "unsettle" &&
       !props.isActive &&
       "[&:not(:hover):not(:focus-within)_*:not(.live-activity-focus_*)]:text-secondary-label",
     props.isActive
-      ? "bg-sidebar-row-active text-sidebar-foreground light:ring-1 light:ring-inset light:ring-sidebar-border/70 forced-colors:outline-2 forced-colors:outline-solid forced-colors:-outline-offset-2"
+      ? effectiveWorkstreamHighlight === "active"
+        ? "sidebar-row-workstream-active text-sidebar-foreground light:ring-1 light:ring-inset forced-colors:outline-2 forced-colors:outline-solid forced-colors:-outline-offset-2"
+        : "bg-sidebar-row-active text-sidebar-foreground light:ring-1 light:ring-inset light:ring-sidebar-border/70 forced-colors:outline-2 forced-colors:outline-solid forced-colors:-outline-offset-2"
       : isSelected || props.sweepAction !== null
         ? "bg-sidebar-row-selected text-sidebar-foreground light:ring-1 light:ring-inset light:ring-sidebar-border/70"
-        : hasUnsentDraft
-          ? cn(draftSurfaceClassName, "text-sidebar-foreground")
-          : shouldRecede
-            ? "text-sidebar-muted-foreground/75 hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
-            : "bg-transparent text-sidebar-foreground hover:bg-sidebar-row-hover",
-    shouldRecede &&
-      (status === "preparing" || status === "working") &&
-      "opacity-70 transition-opacity hover:opacity-100 focus-within:opacity-100 motion-reduce:transition-none",
+        : effectiveWorkstreamHighlight === "peer"
+          ? shouldRecede
+            ? "sidebar-row-workstream-peer text-sidebar-muted-foreground/85 hover:text-sidebar-foreground"
+            : "sidebar-row-workstream-peer text-sidebar-foreground"
+          : hasUnsentDraft
+            ? cn(draftSurfaceClassName, "text-sidebar-foreground")
+            : shouldRecede
+              ? "text-sidebar-muted-foreground/75 hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
+              : "bg-transparent text-sidebar-foreground hover:bg-sidebar-row-hover",
     isFileDragOver && "ring-1 ring-inset ring-primary/70",
-    isFileDragOver && !props.isActive && !isSelected && "bg-sidebar-row-hover",
+    isFileDragOver &&
+      !props.isActive &&
+      !isSelected &&
+      effectiveWorkstreamHighlight !== "peer" &&
+      "bg-sidebar-row-hover",
     props.sortable?.isDragging &&
       "bg-sidebar bg-linear-to-b from-sidebar-row-active to-sidebar-row-active text-sidebar-foreground opacity-100 shadow-lg",
   );
@@ -2026,6 +2055,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         "mt-0.5 flex min-h-4 min-w-0 items-center gap-1.5 overflow-x-clip text-secondary-label text-xs",
         // Clipped across only: the line can be shorter than the badge's reach below the icon.
         LINE_BADGE_ROOM_CLASS_NAME,
+        inFolderVariant && recedeWorkingContentClassName,
         titleLine === "bottom" &&
           !inFolderVariant &&
           (titleWraps ? (titleGrows ? "min-h-5 items-start" : "h-10 items-start") : "h-5"),
@@ -2115,6 +2145,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
               tabIndex={0}
               data-sidebar-row={threadKey}
               data-sidebar-parent={props.navigationParent}
+              data-workstream-highlight={effectiveWorkstreamHighlight}
+              style={workstreamRowStyle}
               aria-label={accessibility.label}
               aria-current={accessibility.current}
               data-testid={
@@ -2147,8 +2179,14 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             />
           }
         >
-          {/* `contents` keeps one-line rows a single flex row. */}
-          <div className={multiline ? "flex h-6 min-w-0 items-center gap-2.5" : "contents"}>
+          <div
+            className={cn(
+              multiline
+                ? "flex h-6 min-w-0 items-center gap-2.5"
+                : "flex min-w-0 flex-1 items-center gap-2.5",
+              recedeWorkingContentClassName,
+            )}
+          >
             {persistentAgentAvatar ??
               ((variant === "slim" || outline) && shows("projectIcon") ? projectFavicon : null)}
             {questionBadgeIndicator}
@@ -2345,6 +2383,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             tabIndex={0}
             data-sidebar-row={threadKey}
             data-sidebar-parent={props.navigationParent}
+            data-workstream-highlight={effectiveWorkstreamHighlight}
+            style={workstreamRowStyle}
             aria-label={accessibility.label}
             aria-current={accessibility.current}
             data-testid="sidebar-row-card"
@@ -2369,6 +2409,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
           className={cn(
             "relative z-10 px-(--sidebar-row-content-inset) py-(--sidebar-content-inset)",
             titleGrows ? "min-h-(--sidebar-card-height)" : "h-(--sidebar-card-height)",
+            recedeWorkingContentClassName,
           )}
           style={{ "--sidebar-card-height": cardHeight } as CSSProperties}
         >

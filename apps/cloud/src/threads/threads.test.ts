@@ -27,6 +27,7 @@ import {
   upgradeSocket,
 } from "../testing/durableObject.ts";
 import type { WorkstreamThreadNews } from "./WorkstreamThreads.ts";
+import type { WorkstreamThreadFacts } from "@t3tools/contracts/workstreams";
 
 // oxlint-disable-next-line t3code/no-mock-soup-in-tests -- cloudflare:workers is a Workers runtime virtual module unavailable in Node tests
 vi.mock("cloudflare:workers", () => ({
@@ -108,6 +109,17 @@ function createCloud() {
         if (!org.reachable) throw new Error("Unreachable");
         org.news.set(threadId, news);
       },
+      facts: [] as Array<{ readonly threadId: string; readonly facts: WorkstreamThreadFacts }>,
+      async recordWorkstreamThreadFacts(
+        _owner: string,
+        entries: ReadonlyArray<{
+          readonly threadId: string;
+          readonly facts: WorkstreamThreadFacts;
+        }>,
+      ) {
+        if (!org.reachable) throw new Error("Unreachable");
+        org.facts.push(...entries);
+      },
     };
     orgs.set(id, org);
     return org;
@@ -168,6 +180,11 @@ function createCloud() {
       record,
       state,
       environmentId: EnvironmentId.make(`env-${id}`),
+      upload(name: string, content: unknown) {
+        sequence += 1;
+        const bytes = new TextEncoder().encode(JSON.stringify(content));
+        expect(record.save(`env-${id}`, name, String(sequence), bytes.buffer)).toBe(true);
+      },
       async availability(ready: boolean) {
         const offer = frames().findLast((frame) => frame.type === "offer");
         if (!offer) throw new Error("No conditional delivery offered");
@@ -554,6 +571,42 @@ describe("threads in workstreams", () => {
     expect(machine.frames().some((frame) => frame.type === "retire-coordinator")).toBe(false);
   });
 
+  it("keeps settle-thread until acknowledged on protocol v5+ and skips older machines", async () => {
+    const cloud = createCloud();
+    const v5 = await cloud.link("a");
+    await v5.connect(5);
+    v5.disconnect();
+    expect(
+      v5.record.settleWorkstreamThread(OWNER, "worker-1", "ws_rollout", {
+        requestedAt: "2026-12-25T12:00:00.000Z",
+      }),
+    ).toEqual({ queued: true });
+    await v5.connect(5);
+    const settleFrame = v5.frames().find((frame) => frame.type === "settle-thread");
+    expect(settleFrame).toMatchObject({
+      threadId: "worker-1",
+      workstreamId: "ws_rollout",
+      requestedAt: "2026-12-25T12:00:00.000Z",
+    });
+    expect(v5.deliveries()).toEqual([]);
+    v5.say({
+      type: "delivered",
+      deliveryId: settleFrame!.id,
+      outcome: { type: "accepted", sequence: 1 },
+    });
+    v5.disconnect();
+    await v5.connect(5);
+    expect(v5.frames().some((frame) => frame.type === "settle-thread")).toBe(false);
+
+    const v4 = await cloud.link("b");
+    await v4.connect(4);
+    expect(v4.record.settleWorkstreamThread(OWNER, "worker-2", "ws_rollout")).toEqual({
+      queued: false,
+      reason: "protocol_lt_5",
+    });
+    expect(v4.frames().some((frame) => frame.type === "settle-thread")).toBe(false);
+  });
+
   it("tells every organization of its threads, also one that was unreachable or came later", async () => {
     const cloud = createCloud();
     const acme = cloud.org("acme");
@@ -646,6 +699,158 @@ describe("threads in workstreams", () => {
     beta.linked = [];
     await machine.record.workstreamsChanged(OWNER);
     expect(machine.followed()).toMatchObject({ threadIds: [], describe: [] });
+    expect(machine.state.alarmAt()).toBeNull();
+  });
+
+  it("tells organizations what uploads say of their threads, once it changed", async () => {
+    const cloud = createCloud();
+    const acme = cloud.org("acme");
+    const machine = await cloud.link("a");
+    const shell = (thread: object) => ({
+      threads: [
+        { id: "other", status: "failed" },
+        { id: "t", status: "running", modelSelection: { model: "opus" }, ...thread },
+      ],
+    });
+    const message = (id: string, time: string, rest: object) => ({
+      id,
+      createdBy: "agent",
+      createdAt: `2026-12-25T${time}:00.000Z`,
+      ...rest,
+    });
+    const said = (text: string, extra: object = {}) => ({
+      projection: {
+        runs: [
+          { id: "run-0", ordinal: 1, userMessageId: "m-old-1" },
+          { id: "run-1", ordinal: 2, userMessageId: "m-1" },
+          { id: "run-2", ordinal: 3, userMessageId: "m-3" },
+        ],
+        messages: [
+          message("m-1", "11:58", { role: "user", createdBy: "user", text: "Fix the login." }),
+          message("m-2", "11:59", { role: "assistant", text }),
+          message("m-3", "12:00", { role: "user", text: "Background work ended." }),
+          message("m-4", "12:00", { role: "assistant", text: "I am st", streaming: true }),
+          // In a long turn, messages whose place is not loaded come last.
+          message("m-old-1", "11:00", { role: "user", createdBy: "user", text: "Say hello." }),
+          message("m-old-2", "11:01", { role: "assistant", text: "Hello." }),
+        ],
+        plans: [
+          {
+            kind: "todo_list",
+            status: "active",
+            runId: "run-1",
+            steps: [
+              { id: "1", text: "Find it", status: "completed" },
+              { id: "2", text: "Fix it", status: "running" },
+            ],
+          },
+          // Plans come by id and checkpoints by scope, so older ones can come last.
+          {
+            kind: "todo_list",
+            status: "active",
+            runId: "run-0",
+            steps: [{ id: "1", text: "Greet", status: "completed" }],
+          },
+        ],
+        checkpoints: [
+          {
+            runId: "run-1",
+            appRunOrdinal: 2,
+            files: [{ path: "a.ts", kind: "modified", additions: 3, deletions: 1 }],
+          },
+          { runId: "run-2", appRunOrdinal: 3, files: [] },
+          {
+            runId: "run-0",
+            appRunOrdinal: 1,
+            files: [{ path: "b.ts", kind: "added", additions: 9, deletions: 0 }],
+          },
+        ],
+        ...extra,
+      },
+    });
+
+    // Uploads from before the thread was in a workstream count too.
+    machine.upload("shell", shell({ activityRunStartedAt: "2026-12-25T11:59:00.000Z" }));
+    machine.upload("thread:t", said("Reading the code."));
+    acme.linked = ["t"];
+    await machine.record.workstreamsChanged(OWNER);
+    await cloud.pass(2_000);
+    expect(acme.facts).toEqual([
+      {
+        threadId: "t",
+        facts: {
+          state: "working",
+          since: Date.parse("2026-12-25T11:59:00Z"),
+          request: null,
+          waitingOn: [],
+          limit: null,
+          error: null,
+          todo: {
+            done: 1,
+            total: 2,
+            steps: [
+              { text: "Find it", status: "completed" },
+              { text: "Fix it", status: "running" },
+            ],
+          },
+          lastMessage: { text: "Reading the code.", at: Date.parse("2026-12-25T11:59:00Z") },
+          asked: { text: "Fix the login.", at: Date.parse("2026-12-25T11:58:00Z") },
+          changes: { files: 1, additions: 3, deletions: 1 },
+          model: "opus",
+          subagents: 0,
+        },
+      },
+    ]);
+
+    // What a working thread says goes out every half a minute at most.
+    acme.facts = [];
+    machine.upload("thread:t", said("Found it."));
+    await cloud.pass(10_000);
+    machine.upload("thread:t", said("Running tests."));
+    await cloud.pass(10_000);
+    expect(acme.facts).toEqual([]);
+    await cloud.pass(10_000);
+    expect(acme.facts.map(({ facts }) => facts.lastMessage?.text)).toEqual(["Running tests."]);
+
+    // A question goes out at once, with the text from the upload right after the thread list.
+    acme.facts = [];
+    acme.reachable = false;
+    machine.upload(
+      "shell",
+      shell({
+        pendingRuntimeRequest: {
+          id: "q-2",
+          kind: "user_input",
+          createdAt: "2026-12-25T12:01:00.000Z",
+        },
+      }),
+    );
+    const ask = (requestId: string, question: string) => ({
+      type: "user_input_request",
+      requestId,
+      questions: [{ question, options: [{ label: "4000" }, { label: "5000" }] }],
+    });
+    machine.upload(
+      "thread:t",
+      said("Running tests.", { turnItems: [ask("q-1", "Which host?"), ask("q-2", "Which port?")] }),
+    );
+    await cloud.pass(2_000);
+    acme.reachable = true;
+    await cloud.pass(60_000);
+    expect(acme.facts.map(({ facts }) => facts)).toMatchObject([
+      {
+        state: "question",
+        since: Date.parse("2026-12-25T12:01:00Z"),
+        request: { text: "Which port?", options: ["4000", "5000"] },
+      },
+    ]);
+
+    // An upload that says nothing new, or that nothing can be read from, is no news.
+    acme.facts = [];
+    machine.upload("thread:other", said("Not in a workstream."));
+    machine.upload("shell", { threads: "none" });
+    await cloud.pass(HOUR);
+    expect(acme.facts).toEqual([]);
     expect(machine.state.alarmAt()).toBeNull();
   });
 });

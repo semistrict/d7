@@ -8,11 +8,7 @@ import {
   OrchestratorMcpCapabilitiesInput,
   OrchestratorMcpSelectInput,
   OrchestratorMcpCapabilitiesResult,
-  OrchestratorMcpEnvironmentLinkInput,
-  OrchestratorMcpEnvironmentLinkResult,
   OrchestratorMcpEnvironmentLinksResult,
-  OrchestratorMcpEnvironmentUnlinkInput,
-  OrchestratorMcpEnvironmentUnlinkResult,
   OrchestratorMcpThreadHandoffInput,
   OrchestratorMcpThreadHandoffResult,
   OrchestratorMcpCreateThreadsInput,
@@ -62,8 +58,6 @@ import * as Struct from "effect/Struct";
 
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
-import * as PeerLinkRequests from "../../../peer/PeerLinkRequests.ts";
-import * as PeerLinks from "../../../peer/PeerLinks.ts";
 import * as RemoteDelegation from "../../../peer/RemoteDelegation.ts";
 import * as ThreadHandoff from "../../../peer/handoff/ThreadHandoff.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
@@ -77,12 +71,6 @@ const dependencies = [
 ];
 /** Listing this environment's links. */
 const linkDependencies = [...dependencies, PeerForwarding.PeerForwarding];
-/** Making and forgetting links. */
-const linkingDependencies = [
-  ...dependencies,
-  PeerLinkRequests.PeerLinkRequests,
-  PeerLinks.PeerLinks,
-];
 /** A send there may record a follow-up to a remote task. */
 const sendDependencies = [...dependencies, RemoteDelegation.RemoteDelegation];
 const threadMetadataDependencies = [
@@ -398,7 +386,7 @@ const ThreadHandoffTool = Tool.make("t3_thread_handoff", {
 
 const EnvironmentLinksTool = Tool.make("t3_environment_links", {
   description:
-    "List linked environments (the user's other machines) and whether each answers now. Pass one's `environmentId` to a tool to act there; `delegate_task` takes `target.environmentId`. Expired: link it again with `t3_environment_link`.",
+    "List other environments signed into the same Dockyard 7 account (they connect automatically through D7 Cloud) and whether each is online right now. Pass one's `environmentId` to a tool to act there; `delegate_task` takes `target.environmentId`.",
   success: OrchestratorMcpEnvironmentLinksResult,
   failure: OrchestratorMcpFailure,
   failureMode: "return",
@@ -407,34 +395,6 @@ const EnvironmentLinksTool = Tool.make("t3_environment_links", {
   .annotate(Tool.Title, "List linked environments")
   .annotate(Tool.Readonly, true)
   .annotate(Tool.Destructive, false)
-  .annotate(Tool.Idempotent, true)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWhileLinksOff);
-
-const EnvironmentLinkTool = Tool.make("t3_environment_link", {
-  description:
-    "Ask the user to link another machine, in a card. For a machine the user names that is not linked. Pass `hint` from their words, `environmentId` when one names it (already linked: returns `linked`), `url` only when the user gave an address. Returns `pending`; the outcome arrives as a message in this thread. Do not wait, poll, or call it again to check. Never ask for a pairing code in chat.",
-  parameters: OrchestratorMcpEnvironmentLinkInput,
-  success: OrchestratorMcpEnvironmentLinkResult,
-  failure: OrchestratorMcpFailure,
-  failureMode: "return",
-  dependencies: linkingDependencies,
-})
-  .annotate(Tool.Title, "Link another environment")
-  .annotate(Tool.Destructive, false)
-  .annotate(Tool.OpenWorld, true)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWhileLinksOff);
-
-const EnvironmentUnlinkTool = Tool.make("t3_environment_unlink", {
-  description:
-    "Forget a linked environment. Its session on that machine ends too when the machine answers.",
-  parameters: OrchestratorMcpEnvironmentUnlinkInput,
-  success: OrchestratorMcpEnvironmentUnlinkResult,
-  failure: OrchestratorMcpFailure,
-  failureMode: "return",
-  dependencies: linkingDependencies,
-})
-  .annotate(Tool.Title, "Forget a linked environment")
-  .annotate(Tool.Destructive, true)
   .annotate(Tool.Idempotent, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWhileLinksOff);
 
@@ -461,7 +421,5 @@ export const OrchestratorToolkit = Toolkit.make(
   ThreadInterruptTool,
   ThreadForceStopTool,
   EnvironmentLinksTool,
-  EnvironmentLinkTool,
-  EnvironmentUnlinkTool,
   ThreadHandoffTool,
 );

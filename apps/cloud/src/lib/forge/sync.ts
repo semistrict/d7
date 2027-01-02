@@ -39,13 +39,30 @@ export async function resolveUserForgeAccess(
     verifiedEmails: input.verifiedEmails,
   });
   if (initial.allowed) return initial;
-  const waitlistEntry = await userRegistryStub(env)
-    .getWaitlistEntry(input.userId)
-    .catch(() => null);
+
+  const waitlistEntry = env.USER_REGISTRY_DO
+    ? await userRegistryStub(env)
+        .getWaitlistEntry(input.userId)
+        .catch(() => null)
+    : null;
+  if (waitlistEntry?.status === "approved" || waitlistEntry?.status === "revoked") {
+    return evaluateForgeAccess(env, {
+      login: input.login,
+      verifiedEmails: input.verifiedEmails,
+      waitlistApproved: waitlistEntry.status === "approved",
+      waitlistRevoked: waitlistEntry.status === "revoked",
+    });
+  }
+
+  const profileStub = env.USER_PROFILE_DO ? userProfileStub(env, input.userId) : null;
+  const existingUser =
+    profileStub && typeof profileStub.hasExistingAccount === "function"
+      ? await Promise.resolve(profileStub.hasExistingAccount()).catch(() => false)
+      : false;
   return evaluateForgeAccess(env, {
     login: input.login,
     verifiedEmails: input.verifiedEmails,
-    waitlistApproved: waitlistEntry?.status === "approved",
+    existingUser,
   });
 }
 

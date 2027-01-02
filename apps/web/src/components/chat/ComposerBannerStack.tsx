@@ -9,6 +9,7 @@ import {
   type ReactNode,
 } from "react";
 
+import { RichContent } from "../richContent";
 import { Button } from "../ui/button";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { ComposerBanner, type ComposerBannerVariant } from "./ComposerBanner";
@@ -255,7 +256,7 @@ function NoticeCard({
             }
             className="min-w-0 truncate font-medium leading-7 sm:leading-6"
           >
-            {item.title}
+            <RichContent inline>{item.title}</RichContent>
           </NoticeText>
           {item.description ? (
             <NoticeText
@@ -266,7 +267,9 @@ function NoticeCard({
               }
               className="w-0 min-w-0 grow truncate text-muted-foreground @max-[400px]:sr-only"
             >
-              {item.description}
+              <RichContent inline literal={item.variant === "error" || item.variant === "warning"}>
+                {item.description}
+              </RichContent>
             </NoticeText>
           ) : null}
         </ComposerBanner.Content>

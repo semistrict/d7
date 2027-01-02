@@ -6,11 +6,7 @@ import {
   configuredSecretSources,
   secretRequestReference,
 } from "@t3tools/client-runtime/secret-request";
-import {
-  getCloudSpeechKeys,
-  getCloudSpeechModels,
-  setCloudSpeechKey,
-} from "@t3tools/client-runtime/voice-input";
+import { getCloudSpeechKeys, setCloudSpeechKey } from "@t3tools/client-runtime/voice-input";
 import {
   AuthOrchestrationOperateScope,
   AuthProvidersManageScope,
@@ -27,7 +23,6 @@ import {
   DEFAULT_OPENROUTER_TRANSCRIPTION_MODEL,
   CLOUD_SPEECH_LABELS,
   CLOUD_SPEECH_PROVIDER_NAMES,
-  type CloudSpeechModel,
   type CloudSpeechProvider,
 } from "@t3tools/contracts/speech";
 import * as Effect from "effect/Effect";
@@ -50,7 +45,6 @@ import {
 import type { EnvironmentPresentation } from "../../state/environments";
 import { useEnvironmentScope, usePreparedConnection } from "../../state/session";
 import { Button } from "../ui/button";
-import { CatalogCombobox } from "./CatalogCombobox";
 import {
   Dialog,
   DialogDescription,
@@ -83,91 +77,6 @@ export function useCloudRead<A, E>(
 }
 const isApiKey = Schema.is(CloudSpeechApiKey);
 type CloudDestination = Extract<VoiceTranscriptionDestination, { kind: "cloud" }>;
-
-/** Chooses the OpenRouter model dictation transcribes with. */
-function ModelPicker({
-  models,
-  value,
-  onChange,
-  disabled,
-  current,
-}: {
-  models: ReadonlyArray<CloudSpeechModel>;
-  value: string;
-  onChange: (next: string) => void;
-  disabled: boolean;
-  /** The grant's model, flagged when the catalog no longer lists it. */
-  current: string | undefined;
-}) {
-  const gt = useGT();
-  const selected = models.find((model) => model.id === value) ?? null;
-  const delisted = current !== undefined && !models.some((model) => model.id === current);
-  return (
-    <div className="grid gap-1">
-      <CatalogCombobox
-        items={models}
-        value={value}
-        onChange={onChange}
-        disabled={disabled}
-        id="voice-cloud-model"
-        label={gt`OpenRouter model`}
-        placeholder={gt`Search transcription models`}
-        empty={<T>No transcription model matches.</T>}
-      />
-      {delisted ? (
-        <p className="text-sm text-destructive" role="alert">
-          <T>
-            OpenRouter no longer lists <Var>{current}</Var>. Dictation stays off until you choose
-            another model.
-          </T>
-        </p>
-      ) : selected ? (
-        <p className="truncate text-xs text-muted-foreground">{selected.id}</p>
-      ) : null}
-    </div>
-  );
-}
-
-/** The OpenRouter model dictation uses, chosen once OpenRouter is set up on the environment. */
-export function OpenRouterDictationModel({
-  environmentId,
-  model,
-}: {
-  environmentId: EnvironmentPresentation["environmentId"];
-  model: string;
-}) {
-  const prepared = Option.getOrNull(usePreparedConnection(environmentId));
-  const canUse = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
-  const [models, reload] = useCloudRead(canUse ? prepared : null, getCloudSpeechModels);
-  const listed = AsyncResult.isSuccess(models) ? (models.value?.models ?? null) : null;
-  if (listed)
-    return (
-      <ModelPicker
-        models={listed}
-        value={model}
-        current={model}
-        disabled={false}
-        onChange={(next) => {
-          if (next && next !== model)
-            chooseAudioDestination({
-              kind: "cloud",
-              provider: "openrouter",
-              environmentId,
-              model: next,
-            });
-        }}
-      />
-    );
-  return AsyncResult.isFailure(models) ? (
-    <Button size="sm" variant="outline" type="button" onClick={reload}>
-      <T>Retry loading models</T>
-    </Button>
-  ) : (
-    <p role="status" className="text-sm text-muted-foreground">
-      <T>Loading transcription models…</T>
-    </p>
-  );
-}
 
 export function CloudVoiceConfiguration({
   environment,

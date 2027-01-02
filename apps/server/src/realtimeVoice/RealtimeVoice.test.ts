@@ -15,11 +15,14 @@ import {
   EnvironmentRealtimeVoiceHttpApi,
 } from "@t3tools/contracts/environmentHttp";
 import { RealtimeVoiceModelSetting } from "@t3tools/contracts/realtimeVoice";
+import {
+  type VoiceWorkstreamToolName,
+  WORKSTREAM_VOICE_TOOLS,
+} from "@t3tools/shared/realtimeVoiceWorkstreamTools";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
-import * as Tool from "effect/ai/Tool";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as HttpApi from "effect/http-api/HttpApi";
@@ -34,7 +37,6 @@ import type * as NetAddress from "effect/net/NetAddress";
 
 import * as DockyardLink from "../cloud/DockyardLink.ts";
 import type * as DockyardTaskClient from "../cloud/DockyardTaskClient.ts";
-import { DockyardTaskToolkit } from "../mcp/toolkits/dockyardTask/tools.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as CloudSpeech from "../speech/CloudSpeech.ts";
@@ -816,19 +818,9 @@ effectIt.effect("moves advanced creative and code tools from Orb to the Orb suba
     expect(subagentServerNames.has("file_system_issue")).toBe(true);
     expect(subagentServerNames.has("list_system_issues")).toBe(true);
 
-    // Voice offers every workstream tool the MCP server does, with the same arguments.
-    for (const tool of Object.values(DockyardTaskToolkit.tools)) {
-      const spoken = REALTIME_VOICE_TOOLS.find(({ name }) => name === tool.name);
-      const shape = (schema: unknown) => {
-        const { properties = {}, required = [] } = schema as {
-          properties?: object;
-          required?: ReadonlyArray<string>;
-        };
-        return { properties: Object.keys(properties).sort(), required: [...required].sort() };
-      };
-      expect(shape(spoken?.parameters), tool.name).toEqual(shape(Tool.getJsonSchema(tool)));
-      expect(DIRECT_REALTIME_SERVER_TOOL_NAMES.has(tool.name)).toBe(true);
-      expect(subagentServerNames.has(tool.name)).toBe(true);
+    for (const { name } of WORKSTREAM_VOICE_TOOLS) {
+      expect(DIRECT_REALTIME_SERVER_TOOL_NAMES.has(name)).toBe(true);
+      expect(subagentServerNames.has(name)).toBe(true);
     }
     expect(RealtimeVoiceTools.requiredScopeForRealtimeTool("d7_list_workstreams")).toBe(
       AuthOrchestrationReadScope,
@@ -956,115 +948,44 @@ effectIt.effect(
     }),
 );
 
-effectIt.effect("reads a voice model's blank arguments as unset and refuses unknown ones", () =>
+effectIt.effect("runs each voice tool as its action, with blank arguments read as unset", () =>
   Effect.gen(function* () {
-    const updates: Array<unknown> = [];
-    const itemUpdates: Array<unknown> = [];
-    const reorders: Array<unknown> = [];
-    const moves: Array<unknown> = [];
+    const calls: Array<unknown> = [];
     const client = {
-      updateWorkstream: (workstreamId: string, patch: unknown) =>
+      collectContextProvenance: () => Effect.succeed({}),
+      callThreadTool: (action: string, input: unknown) =>
         Effect.sync(() => {
-          updates.push({ workstreamId, patch });
-          return {};
-        }),
-      updateWorkstreamItem: (workstreamId: string, itemId: string, patch: unknown) =>
-        Effect.sync(() => {
-          itemUpdates.push({ workstreamId, itemId, patch });
-          return {};
-        }),
-      reorderWorkstreamTasks: (workstreamId: string, payload: unknown) =>
-        Effect.sync(() => {
-          reorders.push({ workstreamId, payload });
-          return {};
-        }),
-      callThreadTool: (name: string, payload: unknown) =>
-        Effect.sync(() => {
-          moves.push({ name, payload });
-          return {};
+          calls.push([action, input]);
+          return { reply: { result: "done" }, createdWorkstreamIds: [] };
         }),
     } as unknown as DockyardTaskClient.DockyardTaskClient["Service"];
-    const update = (args: Record<string, unknown>) =>
-      runWorkstreamTool(client, "d7_update_workstream", args, {});
+    const run = (...[name, args]: [VoiceWorkstreamToolName, Record<string, unknown>]) =>
+      runWorkstreamTool(client, name, args, {});
 
-    yield* update({ workstreamId: " ws_1 ", title: "", goal: "", status: null, teamSlug: "" });
-    expect(updates).toEqual([{ workstreamId: "ws_1", patch: { goal: "", teamSlug: null } }]);
-
-    const refused = yield* Effect.flip(update({ workstreamId: "ws_1", threadId: "thread-1" }));
-    expect(refused.code).toBe("invalid_request");
-    expect(updates).toHaveLength(1);
-
-    // Blank priority on d7_update_workstream_item must stay unset; explicit "none" clears it.
-    yield* runWorkstreamTool(
-      client,
-      "d7_update_workstream_item",
-      { workstreamId: "ws_1", itemId: "wsi_1", status: "done", priority: "" },
-      {},
-    );
-    yield* runWorkstreamTool(
-      client,
-      "d7_update_workstream_item",
-      { workstreamId: "ws_1", itemId: "wsi_1", priority: "none" },
-      {},
-    );
-    expect(itemUpdates).toEqual([
-      { workstreamId: "ws_1", itemId: "wsi_1", patch: { status: "done" } },
-      { workstreamId: "ws_1", itemId: "wsi_1", patch: { priority: null } },
+    expect(
+      yield* run("d7_update_workstream", {
+        workstreamId: " ws_1 ",
+        title: "",
+        goal: "",
+        status: null,
+        teamSlug: "",
+      }),
+    ).toEqual({ result: "done" });
+    yield* run("d7_update_workstream_item", {
+      workstreamId: "ws_1",
+      itemId: "wsi_1",
+      status: "done",
+      priority: "",
+    });
+    yield* run("d7_reorder_workstream_tasks", {
+      workstreamId: "ws_1",
+      taskIds: ["wsi_2", "", "wsi_1"],
+      beforeTaskId: "",
+    });
+    expect(calls).toEqual([
+      ["workstreams.update", { workstreamId: "ws_1", goal: "", teamSlug: null }],
+      ["items.update", { workstreamId: "ws_1", itemId: "wsi_1", status: "done" }],
+      ["tasks.reorder", { workstreamId: "ws_1", taskIds: ["wsi_2", "wsi_1"] }],
     ]);
-
-    yield* runWorkstreamTool(
-      client,
-      "d7_reorder_workstream_tasks",
-      { workstreamId: " ws_1 ", taskIds: ["wsi_2", "", "wsi_1"], beforeTaskId: "" },
-      {},
-    );
-    expect(reorders).toEqual([{ workstreamId: "ws_1", payload: { taskIds: ["wsi_2", "wsi_1"] } }]);
-
-    // Cloud-only move works both without an open thread (draft/non-thread page) and with one.
-    yield* runWorkstreamTool(
-      client,
-      "d7_move_workstream_items",
-      {
-        sourceWorkstreamId: " ws_1 ",
-        destinationWorkstreamId: " ws_2 ",
-        itemIds: ["wsi_1", "", "wsi_2"],
-        onDependencyConflict: "",
-      },
-      {},
-    );
-    yield* runWorkstreamTool(
-      client,
-      "d7_move_workstream_items",
-      {
-        sourceWorkstreamId: "ws_2",
-        destinationWorkstreamId: "ws_1",
-        itemIds: ["wsi_1"],
-      },
-      { threadId: ThreadId.make("thr_voice_1") },
-    );
-    expect(moves).toEqual([
-      {
-        name: "d7_move_workstream_items",
-        payload: {
-          sourceWorkstreamId: "ws_1",
-          destinationWorkstreamId: "ws_2",
-          itemIds: ["wsi_1", "wsi_2"],
-        },
-      },
-      {
-        name: "d7_move_workstream_items",
-        payload: {
-          sourceWorkstreamId: "ws_2",
-          destinationWorkstreamId: "ws_1",
-          itemIds: ["wsi_1"],
-        },
-      },
-    ]);
-
-    // Thread-bound cloud tools still require an open thread.
-    const watchWithoutThread = yield* Effect.flip(
-      runWorkstreamTool(client, "d7_select", { action: "add", workstreamId: "ws_1" }, {}),
-    );
-    expect(watchWithoutThread.code).toBe("invalid_request");
   }),
 );

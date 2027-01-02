@@ -1,0 +1,178 @@
+import { StackActions, useFocusEffect, useNavigation, useRoute } from "@react-navigation/native";
+import {
+  voiceInputBlocksSubmission,
+  type VoiceInputState,
+} from "@t3tools/client-runtime/voice-input";
+import type { BrowserVoiceMode } from "@t3tools/client-runtime/voice-input/browser";
+import { useCallback, useEffect, useRef } from "react";
+
+import type { ComposerEditorSelection } from "../../components/ComposerEditor";
+import { rootNavigationRef } from "../../lib/rootNavigation";
+import { isNewTaskDraftKey } from "../../state/new-task-draft-key";
+import { selectedIssueKeyOf } from "../issues/issueParams";
+import { attachCapturedWav } from "./rawAudio.web";
+import { useGlobalVoiceInput } from "./VoiceInputProvider.web";
+import type { VoiceInputTarget } from "./voiceInputSession";
+
+const IDLE_STATE: VoiceInputState = { phase: "idle", error: null, errorAction: null };
+
+export function useVoiceInputController(input: {
+  readonly ownerKey: string | null;
+  readonly label: string;
+  readonly readDraftMessage: () => string | null;
+  readonly waitForDraft?: VoiceInputTarget["waitForDraft"];
+  readonly readResetGeneration?: () => number;
+  readonly selection: ComposerEditorSelection;
+  readonly readSelection?: () => ComposerEditorSelection;
+  readonly disabled?: boolean;
+  readonly hidden?: boolean;
+  readonly recordingHandler?: VoiceInputTarget["recordingHandler"];
+  readonly rawAudioAttachment?: {
+    readonly draftKey: string;
+    readonly maxBytes: number;
+    readonly readExistingCount: () => number | null;
+  } | null;
+  readonly onChangeDraftMessage: (value: string, selection: ComposerEditorSelection) => void;
+  readonly onChangeSelection: (selection: ComposerEditorSelection) => void;
+}) {
+  const global = useGlobalVoiceInput();
+  const { session } = global;
+  const route = useRoute();
+  const _navigation = useNavigation();
+  const latestInput = useRef(input);
+  // oxlint-disable-next-line react/refs -- Transcription finishes asynchronously and must reach the composer's current selection setter.
+  latestInput.current = input;
+  const mounted = useRef(true);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tracks mount so async transcription results skip an unmounted composer
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  useFocusEffect(
+    useCallback(() => {
+      const ownerKey = input.ownerKey;
+      if (!ownerKey || input.hidden) return;
+      session.setOwnerFocused(ownerKey, true);
+      return () => session.setOwnerFocused(ownerKey, false);
+    }, [input.hidden, input.ownerKey, session]),
+  );
+
+  const start = useCallback(
+    (mode: BrowserVoiceMode = "transcribe") => {
+      const captured = latestInput.current;
+      const { ownerKey } = captured;
+      if (
+        !mounted.current ||
+        !ownerKey ||
+        ownerKey !== input.ownerKey ||
+        captured.disabled ||
+        captured.hidden ||
+        !session.getSnapshot().focusedOwners.has(ownerKey)
+      ) {
+        return;
+      }
+      const ownsDraft = () => mounted.current && latestInput.current.ownerKey === ownerKey;
+      const rawAudioConfig = captured.rawAudioAttachment ?? null;
+      const canAttachAudio = mode === "audio" && rawAudioConfig !== null;
+      if (mode === "audio" && !canAttachAudio) return;
+
+      void session.start({
+        ownerKey,
+        mode,
+        label: captured.label,
+        persistent: true,
+        waitForDraft: captured.waitForDraft,
+        readDraft: () => {
+          const text = captured.readDraftMessage();
+          if (text === null) return null;
+          const selection =
+            (ownsDraft() ? latestInput.current : captured).readSelection?.() ?? captured.selection;
+          return { text, selection };
+        },
+        commitDraft: (text, selection) => {
+          captured.onChangeDraftMessage(text, selection);
+          if (ownsDraft()) {
+            latestInput.current.onChangeSelection(selection);
+          }
+        },
+        attachAudio: canAttachAudio
+          ? (wav, _addition, _durationMillis, signal) =>
+              attachCapturedWav({
+                draftKey: rawAudioConfig.draftKey,
+                wav,
+                signal,
+                maxBytes: rawAudioConfig.maxBytes,
+                readExistingCount: rawAudioConfig.readExistingCount,
+              })
+          : null,
+        open: () => {
+          const root = rootNavigationRef.getRootState();
+          if (!root) return;
+          const { routes, index } = root;
+          const at = routes.findLastIndex((entry) => {
+            if (entry.key === route.key && (entry.params === route.params || ownsDraft()))
+              return true;
+            if (entry.name === "Issue" && route.name === "Issue") {
+              const key = selectedIssueKeyOf(route.params);
+              return key !== null && selectedIssueKeyOf(entry.params) === key;
+            }
+            if (entry.name !== "Thread" || route.name !== "Thread") return false;
+            const current = entry.params as ReactNavigation.RootParamList["Thread"];
+            const original = route.params as ReactNavigation.RootParamList["Thread"];
+            if (isNewTaskDraftKey(ownerKey)) return current?.draft?.draftId === ownerKey;
+            return (
+              original?.threadId !== undefined &&
+              current?.threadId === original.threadId &&
+              current.environmentId === original.environmentId
+            );
+          });
+          if (at !== -1) {
+            if (at !== index) rootNavigationRef.dispatch(StackActions.pop(index - at));
+            return;
+          }
+          const params =
+            route.name === "Thread" && isNewTaskDraftKey(ownerKey)
+              ? { draft: { draftId: ownerKey } }
+              : route.params;
+          rootNavigationRef.dispatch(StackActions.push(route.name, params));
+        },
+      });
+    },
+    [input.ownerKey, route.key, route.name, route.params, session],
+  );
+
+  const owns = global.ownerKey === input.ownerKey;
+  const globalNote = !global.ownerFocused && global.state.errorCode === "no-speech";
+  const state = owns && !globalNote ? global.state : IDLE_STATE;
+  const isBusy = voiceInputBlocksSubmission(state);
+  const sendPending =
+    global.pendingSendOwnerKey !== null && global.pendingSendOwnerKey === input.ownerKey;
+  const isAvailable = isBusy || (global.isAvailable && !global.isBusy);
+
+  return {
+    dictationEdit: session.dictationEditFor(input.ownerKey),
+    isAvailable,
+    state,
+    audioLevels: global.audioLevels,
+    elapsedSeconds: global.elapsedSeconds,
+    draftHadText: owns && global.draftHadText,
+    rawAudio: owns && global.rawAudio,
+    isBusy,
+    freezesEditor: isBusy && (!input.readResetGeneration || sendPending),
+    canApplySuggestion: () =>
+      !latestInput.current.disabled &&
+      latestInput.current.ownerKey === input.ownerKey &&
+      session.getSnapshot().pendingSendOwnerKey !== input.ownerKey,
+    blocksSubmission: isBusy,
+    start,
+    stop: global.stop,
+    cancel: global.cancel,
+    discard: useCallback(() => session.cancel(input.ownerKey), [session, input.ownerKey]),
+    sendPending,
+    queueSend: (send: () => void) =>
+      input.ownerKey !== null && session.queueSend(input.ownerKey, send),
+  };
+}

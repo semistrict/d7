@@ -20,9 +20,9 @@ import { type M, msg, T, useGT, plural, part } from "gt-react";
 import { type ReactNode, useRef, useState, useSyncExternalStore } from "react";
 import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 
+import { RichText } from "../RichText";
 import { RelativeTime } from "~/components/RelativeTime";
 import { cn } from "~/lib/utils";
-import { markdownProseDirection } from "~/textDirection";
 import {
   SpeechTextField,
   TextFieldDictationCover,
@@ -153,12 +153,7 @@ export function PendingReviewCommentCard({
           <Trash2Icon className="size-3.5" />
         </Button>
       </div>
-      <p
-        className="mt-2 wrap-anywhere whitespace-pre-wrap leading-relaxed"
-        dir={markdownProseDirection(comment.body)}
-      >
-        {comment.body}
-      </p>
+      <RichText text={comment.body} className="mt-2 leading-relaxed" />
     </div>
   );
 }

@@ -12,7 +12,6 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { useRemoteConnections } from "../../state/use-remote-environment-registry";
 import { LocalEnvironmentList } from "./LocalEnvironmentList";
 import { PullRequestRoutingSettings } from "./PullRequestRoutingSettings";
-import { LinkSeveralEnvironmentsAction } from "./LinkSeveralEnvironments";
 
 export function ConnectionsRouteScreen() {
   const gt = useGT();
@@ -120,15 +119,6 @@ export function ConnectionsRouteScreen() {
             </View>
           ) : null}
         </View>
-        {connectedEnvironments
-          .filter((environment) => environment.connectionState === "connected")
-          .map((environment) => (
-            <LinkSeveralEnvironmentsAction
-              key={environment.environmentId}
-              environmentId={environment.environmentId}
-              environmentLabel={environment.environmentLabel}
-            />
-          ))}
         {connectedEnvironments.length > 1 ? (
           <View className="mt-6">
             <PullRequestRoutingSettings title={gt`Pull request routing`} />

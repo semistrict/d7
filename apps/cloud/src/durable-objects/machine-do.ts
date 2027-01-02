@@ -9,6 +9,7 @@ import {
 } from "@t3tools/contracts/dockyardProtocol";
 import type { MessageAuthorAttribution } from "@t3tools/contracts/composerContext";
 import { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { CloudPeerAccess, DEFAULT_CLOUD_PEER_ACCESS } from "@t3tools/contracts/settings";
 import { SIDE_PANEL_PAGE_ROUTE_PREFIX } from "@t3tools/contracts/sidePanel";
 import type { ThreadHold } from "@t3tools/contracts/threadHold";
 import type { WaitingPrompts } from "@t3tools/contracts/waitingPrompts";
@@ -18,6 +19,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 const decodeCoordinatorModelSelection = Schema.decodeOption(ModelSelection);
+const decodeCloudPeerAccess = Schema.decodeUnknownOption(CloudPeerAccess);
 
 import { machineStub } from "../http/machines.ts";
 import { randomToken } from "../lib/crypto.ts";
@@ -39,6 +41,7 @@ import {
 } from "../lib/machine-history.ts";
 import { formatCollaboratorPromptText } from "../lib/message-author.ts";
 import {
+  parseSyncedShell,
   repoOwnerNamespace,
   resolveThreadTargetOrgId,
   syncedRunningThreadsForMemory,
@@ -50,11 +53,12 @@ import {
   syncedThreadTitle,
   type OrgThreadProjectScope,
   type SyncedListedThread,
+  type SyncedShell,
   type SyncedThreadProjectBinding,
   type ThreadProjectRepoBinding,
 } from "../lib/synced-shell.ts";
 import { selectionPrefix, watchPrefix } from "../workstreams/workstreamWatches.ts";
-import { parseWatchDeliverySeq } from "../workstreams/coordinatorHandoff.ts";
+import { parseWatchDeliverySeq } from "../workstreams/watchDeliverySeq.ts";
 import { MachineLink, machineLinkMigration } from "../threads/MachineLink.ts";
 import {
   type QuestionHandover,
@@ -63,6 +67,10 @@ import {
   questionsMigration,
 } from "../threads/Questions.ts";
 import { WebPrompts, webPromptsMigration } from "../threads/WebPrompts.ts";
+import {
+  WorkstreamOverviews,
+  workstreamThreadFactsMigration,
+} from "../threads/WorkstreamOverviews.ts";
 import {
   WorkstreamThreads,
   workstreamThreadsMigration,
@@ -92,6 +100,47 @@ type CollabSocketAttachment = {
 };
 
 const MAX_COLLAB_SOCKETS = 64;
+const MAX_PEER_STREAMS = 64;
+const PEER_PROBE_TIMEOUT_MS = 15_000;
+const PEER_HTTP_TIMEOUT_MS = 305_000;
+const PEER_STREAM_HEAD_TIMEOUT_MS = 15_000;
+const PEER_STREAM_MAX_QUEUED_BYTES = 2 * 1024 * 1024;
+const PEER_HTTP_MAX_BODY_BYTES = 64 * 1024 * 1024;
+const PEER_HTTP_CHUNK_BYTES = 512 * 1024;
+
+const PEER_REQUEST_HEADERS = new Set([
+  "content-type",
+  "content-encoding",
+  "accept",
+  "mcp-session-id",
+  "mcp-protocol-version",
+  "t3-mode-limit",
+  "t3-sender-thread",
+  "t3-link-label",
+  "t3-question-cursor",
+]);
+
+function isAllowedPeerPath(pathname: string, method: string): boolean {
+  if (pathname === "/.well-known/t3/environment") return method === "GET";
+  if (pathname === "/mcp") return method === "POST";
+  if (
+    pathname === "/api/links/thread/stream" ||
+    pathname === "/api/links/thread/history" ||
+    pathname === "/api/links/thread/item"
+  ) {
+    return method === "GET";
+  }
+  if (pathname.startsWith("/api/attachments/upload/")) return method === "POST";
+  return false;
+}
+
+type PeerStreamEntry = {
+  resolveHead: (head: { status: number; headers?: Record<string, string>; body?: string }) => void;
+  headSettled: boolean;
+  headTimer: ReturnType<typeof setTimeout>;
+  enqueue: (chunk: Uint8Array) => void;
+  close: () => void;
+};
 
 const API_REQUEST_HEADERS = new Set([
   "authorization",
@@ -138,10 +187,12 @@ function decodeHeaderValue(value: string | null): string {
 
 export class MachineDO extends DurableObject<AppEnv> {
   private readonly pending = new Map<string, (reply: Reply) => void>();
+  private readonly peerStreams = new Map<string, PeerStreamEntry>();
   private readonly link: MachineLink;
   private readonly questions: Questions;
   private readonly prompts: WebPrompts;
   private readonly workstreams: WorkstreamThreads;
+  private readonly overviews: WorkstreamOverviews;
   private historyPruneAt: number | null = null;
   private lastSeenWriteMs = 0;
   private static readonly LAST_SEEN_WRITE_INTERVAL_MS = 5 * 60_000;
@@ -184,11 +235,18 @@ export class MachineDO extends DurableObject<AppEnv> {
           "CREATE TABLE IF NOT EXISTS machine_last_seen (id INTEGER PRIMARY KEY CHECK(id=1), at TEXT NOT NULL)",
         ],
       },
+      {
+        id: "006_peer_access",
+        statements: [
+          "CREATE TABLE IF NOT EXISTS machine_peer_access (id INTEGER PRIMARY KEY CHECK(id=1), access TEXT NOT NULL)",
+        ],
+      },
       machineLinkMigration,
       questionsMigration,
       webPromptsMigration,
       workstreamThreadsMigration,
       workstreamWatchHoldsMigration,
+      workstreamThreadFactsMigration,
     ];
     let needsMorePrune = initialPrune.moreToPrune;
     try {
@@ -207,6 +265,7 @@ export class MachineDO extends DurableObject<AppEnv> {
         this.questions?.nextWake() ?? null,
         this.prompts?.nextWake() ?? null,
         this.workstreams?.nextWake() ?? null,
+        this.overviews?.nextWake() ?? null,
         this.historyPruneAt,
       ].filter((at): at is number => at !== null);
       const update =
@@ -233,6 +292,18 @@ export class MachineDO extends DurableObject<AppEnv> {
       orgIds: async (owner) =>
         (await userProfileStub(env, owner).listCachedOrgs()).map(({ orgId }) => orgId),
       org: (orgId) => orgStub(env, orgId),
+      followed: (threadIds) => this.overviews.follow(threadIds),
+      newsTaken: (threadId) => this.overviews.newsTaken(threadId),
+      wakeChanged,
+    });
+    this.overviews = new WorkstreamOverviews(ctx.storage.sql, {
+      owner: () => this.machine?.owner ?? null,
+      orgIdsOf: (threadId) => this.workstreams.orgIdsOf(threadId),
+      org: (orgId) => orgStub(env, orgId),
+      upload: async (name) => {
+        const owner = this.machine?.owner;
+        return owner === undefined ? null : this.history(owner, name);
+      },
       wakeChanged,
     });
     const integration = (id: string) => {
@@ -433,16 +504,46 @@ export class MachineDO extends DurableObject<AppEnv> {
     return this.ctx.getWebSockets("host").find((s) => s.readyState === 1);
   }
 
-  enroll(owner: string) {
+  enroll(
+    owner: string,
+    options?: {
+      readonly environmentId?: string | null | undefined;
+      readonly label?: string | null | undefined;
+      readonly machineId?: string | null | undefined;
+    },
+  ) {
     const sql = this.ctx.storage.sql;
+    const environmentId = options?.environmentId?.trim() || null;
+    const label = options?.label?.trim() || environmentId;
+    const machineId = options?.machineId?.trim() || null;
     return this.ctx.storage.transactionSync(() => {
       if (
         this.machine ||
         !sql.exec("INSERT OR IGNORE INTO claimed VALUES(1) RETURNING id").toArray().length
       )
         return false;
-      sql.exec("INSERT INTO machine(id,owner) VALUES(1,?)", owner);
+      sql.exec(
+        "INSERT INTO machine(id,owner,environmentId,label) VALUES(1,?,?,?)",
+        owner,
+        environmentId,
+        label,
+      );
+      if (machineId) {
+        sql.exec("INSERT OR REPLACE INTO machine_identity VALUES (1, ?)", machineId);
+      }
       return true;
+    });
+  }
+
+  /** Publishes initial directory membership to orgs after the user profile lists this machine. */
+  announceEnrolled(owner: string, machineId?: string | null) {
+    this.rememberMachineId(machineId);
+    const machine = this.machine;
+    if (!machine || machine.owner !== owner || !machine.environmentId) return;
+    this.notifyOrgsConnectivity(Boolean(this.host), {
+      kind: "host",
+      environmentId: machine.environmentId,
+      label: machine.label,
     });
   }
   resume(owner: string, challenge: string) {
@@ -484,6 +585,22 @@ export class MachineDO extends DurableObject<AppEnv> {
     return next;
   }
 
+  private readPeerAccessSync(): CloudPeerAccess {
+    const raw = this.ctx.storage.sql
+      .exec<{ access: string }>("SELECT access FROM machine_peer_access WHERE id = 1")
+      .toArray()[0]?.access;
+    return Option.getOrElse(decodeCloudPeerAccess(raw), () => DEFAULT_CLOUD_PEER_ACCESS);
+  }
+
+  private writePeerAccessSync(raw: unknown): void {
+    const decoded = decodeCloudPeerAccess(raw);
+    if (Option.isNone(decoded)) return;
+    this.ctx.storage.sql.exec(
+      "INSERT OR REPLACE INTO machine_peer_access VALUES (1, ?)",
+      decoded.value,
+    );
+  }
+
   describe(owner: string) {
     const machine = this.machine;
     if (machine?.owner !== owner) return null;
@@ -495,6 +612,7 @@ export class MachineDO extends DurableObject<AppEnv> {
       lastSeenAt: online ? DateTime.formatIso(DateTime.nowUnsafe()) : this.readLastSeenAtSync(),
       protocol: this.link.protocol,
       statusSeq: this.readStatusSeqSync(),
+      peerAccess: this.readPeerAccessSync(),
     };
   }
   private rememberMachineId(machineId?: string | null) {
@@ -567,10 +685,12 @@ export class MachineDO extends DurableObject<AppEnv> {
       this.ctx.storage.sql.exec("DELETE FROM sign_in");
       this.ctx.storage.sql.exec("DELETE FROM machine");
       this.ctx.storage.sql.exec("DELETE FROM machine_last_seen");
+      this.ctx.storage.sql.exec("DELETE FROM machine_peer_access");
       this.ctx.storage.sql.exec("DELETE FROM history");
       this.ctx.storage.sql.exec("DELETE FROM revisions");
       this.prompts.forget();
       this.workstreams.forget();
+      this.overviews.forget();
       this.link.forget();
     });
     for (const ws of this.ctx.getWebSockets()) ws.close(4003, "Unlinked");
@@ -592,7 +712,7 @@ export class MachineDO extends DurableObject<AppEnv> {
       this.wakeChanged();
     }
     this.prompts.tick();
-    await Promise.all([this.questions.tick(), this.workstreams.tick()]);
+    await Promise.all([this.questions.tick(), this.workstreams.tick(), this.overviews.tick()]);
   }
 
   queueWorkstreamNotice(owner: string, workstream: string, delivery: Delivery): boolean {
@@ -636,6 +756,29 @@ export class MachineDO extends DurableObject<AppEnv> {
       workstreamId,
       ...(options?.interrupt ? { interrupt: true } : {}),
     });
+  }
+
+  settleWorkstreamThread(
+    owner: string,
+    threadId: string,
+    workstreamId: string,
+    options?: { readonly requestedAt?: string },
+  ): { readonly queued: boolean; readonly reason?: string } {
+    if (this.machine?.owner !== owner) {
+      return { queued: false, reason: "owner_mismatch" };
+    }
+    if ((this.link.protocol ?? 0) < 5) {
+      return { queued: false, reason: "protocol_lt_5" };
+    }
+    this.recallWorkstreamNotice(owner, threadId, workstreamId);
+    this.link.deliver({
+      type: "settle-thread",
+      id: "settle-thread:" + randomToken(),
+      threadId: ThreadId.make(threadId),
+      workstreamId: TrimmedNonEmptyString.make(workstreamId),
+      ...(options?.requestedAt ? { requestedAt: options.requestedAt } : {}),
+    });
+    return { queued: true };
   }
 
   startWorkstreamCoordinator(
@@ -924,9 +1067,17 @@ export class MachineDO extends DurableObject<AppEnv> {
     let nextKnownThreadsJson: string | null = null;
     let changedThreadMetadata: ReadonlyArray<SyncedListedThread> | null = null;
     let nextThreadProjectsFingerprint: string | null = null;
+    let shell: SyncedShell | null = null;
     if (name === "shell") {
       try {
-        const extracted = syncedShellProjects(body);
+        shell = parseSyncedShell(body);
+      } catch {
+        // Kept as it came, like an upload of a single thread.
+      }
+    }
+    if (shell !== null) {
+      try {
+        const extracted = syncedShellProjects(shell);
         const fingerprint = JSON.stringify(extracted);
         const previous = sql
           .exec<{ revision: string }>(
@@ -940,7 +1091,7 @@ export class MachineDO extends DurableObject<AppEnv> {
         changedProjects = null;
       }
       try {
-        const listedThreads = syncedShellListedThreads(body);
+        const listedThreads = syncedShellListedThreads(shell);
         const threadMetaFingerprint = JSON.stringify(listedThreads);
         const previousThreadMetaFingerprint = sql
           .exec<{ revision: string }>(
@@ -1046,6 +1197,9 @@ export class MachineDO extends DurableObject<AppEnv> {
         deleteHistoryEntryInChunks(sql, name);
         sql.exec("INSERT OR REPLACE INTO revisions VALUES(?,?)", name, revision);
       }
+      if (name.startsWith("thread:")) {
+        this.overviews.uploadedThread(name.slice("thread:".length), body);
+      }
       return true;
     }
 
@@ -1118,6 +1272,7 @@ export class MachineDO extends DurableObject<AppEnv> {
         }),
       );
     }
+    if (shell !== null) this.overviews.uploadedShell(shell);
     return true;
   }
 
@@ -1392,7 +1547,7 @@ export class MachineDO extends DurableObject<AppEnv> {
       ? new Blob(rows.map((row) => row.content)).arrayBuffer()
       : null;
   }
-  private call(op: string, payload: unknown): Promise<Reply> {
+  private call(op: string, payload: unknown, timeoutMs = 30000): Promise<Reply> {
     const ws = this.host;
     if (!ws || this.pending.size >= 128) return Promise.resolve({ status: 503 });
     const id = randomToken();
@@ -1402,7 +1557,7 @@ export class MachineDO extends DurableObject<AppEnv> {
         this.pending.delete(id);
         resolve(value);
       };
-      const timer = setTimeout(() => finish({ status: 504 }), 30000);
+      const timer = setTimeout(() => finish({ status: 504 }), timeoutMs);
       this.pending.set(id, finish);
       try {
         ws.send(JSON.stringify([op, id, payload]));
@@ -1410,6 +1565,184 @@ export class MachineDO extends DurableObject<AppEnv> {
         finish({ status: 503 });
       }
     });
+  }
+
+  private async callPeerHttp(input: {
+    readonly method: string;
+    readonly path: string;
+    readonly headers: Record<string, string>;
+    readonly body: ReadableStream<Uint8Array> | null;
+    readonly callerEnvironmentId: string;
+    readonly callerLabel: string;
+    readonly deadlineMs: number;
+    readonly hostTimeoutMs: number;
+    readonly signal?: AbortSignal;
+  }): Promise<Reply> {
+    const ws = this.host;
+    if (!ws || this.pending.size >= 128) return { status: 503 };
+    if (input.signal?.aborted) return { status: 499 };
+    const id = randomToken();
+    const cancelHost = () => {
+      try {
+        this.host?.send(JSON.stringify(["peer-http-cancel", id]));
+      } catch {
+        // Host socket may already be closed.
+      }
+    };
+    const sendChunked = async (
+      initialChunks: ReadonlyArray<Uint8Array>,
+      reader: ReadableStreamDefaultReader<Uint8Array> | null,
+    ): Promise<number | null> => {
+      ws.send(
+        JSON.stringify([
+          "peer-http-start",
+          id,
+          {
+            method: input.method,
+            path: input.path,
+            headers: input.headers,
+            callerEnvironmentId: input.callerEnvironmentId,
+            callerLabel: input.callerLabel,
+            timeoutMs: input.hostTimeoutMs,
+          },
+        ]),
+      );
+      let total = 0;
+      const emitBuffer = (buf: Uint8Array): boolean => {
+        for (let offset = 0; offset < buf.byteLength; offset += PEER_HTTP_CHUNK_BYTES) {
+          const end = Math.min(offset + PEER_HTTP_CHUNK_BYTES, buf.byteLength);
+          const slice = buf.subarray(offset, end);
+          total += slice.byteLength;
+          if (total > PEER_HTTP_MAX_BODY_BYTES) return false;
+          ws.send(JSON.stringify(["peer-http-chunk", id, encode(new Uint8Array(slice).buffer)]));
+        }
+        return true;
+      };
+      for (const chunk of initialChunks) {
+        if (!emitBuffer(chunk)) return 413;
+      }
+      if (reader) {
+        while (true) {
+          if (input.signal?.aborted) return 499;
+          const next = await reader.read();
+          if (next.done) break;
+          if (next.value && next.value.byteLength > 0 && !emitBuffer(next.value)) {
+            return 413;
+          }
+        }
+      }
+      ws.send(JSON.stringify(["peer-http-end", id]));
+      return null;
+    };
+
+    const replyPromise = new Promise<Reply>((resolve) => {
+      let settled = false;
+      const finish = (value: Reply) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        input.signal?.removeEventListener("abort", onAbort);
+        this.pending.delete(id);
+        resolve(value);
+      };
+      const onAbort = () => {
+        cancelHost();
+        finish({ status: 499 });
+      };
+      const timer = setTimeout(() => {
+        cancelHost();
+        finish({ status: 504 });
+      }, input.deadlineMs);
+      input.signal?.addEventListener("abort", onAbort, { once: true });
+      this.pending.set(id, finish);
+    });
+
+    const failEarly = (status: number) => {
+      const resolver = this.pending.get(id);
+      if (resolver) resolver({ status });
+      return { status };
+    };
+
+    try {
+      if (!input.body) {
+        ws.send(
+          JSON.stringify([
+            "peer-http",
+            id,
+            {
+              method: input.method,
+              path: input.path,
+              headers: input.headers,
+              body: null,
+              callerEnvironmentId: input.callerEnvironmentId,
+              callerLabel: input.callerLabel,
+              timeoutMs: input.hostTimeoutMs,
+            },
+          ]),
+        );
+        return await replyPromise;
+      }
+      const reader = input.body.getReader();
+      const buffered: Array<Uint8Array> = [];
+      let bufferedBytes = 0;
+      let streamed = false;
+      try {
+        while (true) {
+          if (input.signal?.aborted) {
+            await reader.cancel().catch(() => {});
+            return failEarly(499);
+          }
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (!value || value.byteLength === 0) continue;
+          buffered.push(value);
+          bufferedBytes += value.byteLength;
+          if (bufferedBytes > PEER_HTTP_CHUNK_BYTES) {
+            streamed = true;
+            const errStatus = await sendChunked(buffered, reader);
+            if (errStatus !== null) {
+              await reader.cancel().catch(() => {});
+              cancelHost();
+              return failEarly(errStatus);
+            }
+            break;
+          }
+        }
+        if (!streamed) {
+          let singleBody: ArrayBuffer | null = null;
+          if (bufferedBytes > 0) {
+            const combined = new Uint8Array(bufferedBytes);
+            let offset = 0;
+            for (const part of buffered) {
+              combined.set(part, offset);
+              offset += part.byteLength;
+            }
+            singleBody = combined.buffer;
+          }
+          ws.send(
+            JSON.stringify([
+              "peer-http",
+              id,
+              {
+                method: input.method,
+                path: input.path,
+                headers: input.headers,
+                body: singleBody ? encode(singleBody) : null,
+                callerEnvironmentId: input.callerEnvironmentId,
+                callerLabel: input.callerLabel,
+                timeoutMs: input.hostTimeoutMs,
+              },
+            ]),
+          );
+        }
+      } finally {
+        reader.releaseLock();
+      }
+      return await replyPromise;
+    } catch {
+      cancelHost();
+      return failEarly(503);
+    }
   }
   async issueCredential(owner: string, thumbprint: string) {
     if (this.machine?.owner !== owner) return null;
@@ -1596,11 +1929,16 @@ export class MachineDO extends DurableObject<AppEnv> {
       return this.link.accept();
     }
     if (url.hostname === "host.internal") {
+      this.rememberMachineId(request.headers.get("X-D7-Machine-Id"));
       const id = url.searchParams.get("id");
       if (!id || (machine.environmentId && machine.environmentId !== id))
         return new Response(null, { status: 409 });
       const label = url.searchParams.get("label") || id;
       this.ctx.storage.sql.exec("UPDATE machine SET environmentId=?, label=?", id, label);
+      const reportedPeerAccess = url.searchParams.get("peerAccess");
+      if (reportedPeerAccess !== null) {
+        this.writePeerAccessSync(reportedPeerAccess);
+      }
       this.touchLastSeen(true);
       for (const ws of this.ctx.getWebSockets()) {
         if (this.link.owns(ws)) continue;
@@ -1614,6 +1952,156 @@ export class MachineDO extends DurableObject<AppEnv> {
       this.ctx.acceptWebSocket(pair[1], ["host"]);
       this.notifyOrgsConnectivity(true, { kind: "host", environmentId: id, label });
       return new Response(null, { status: 101, webSocket: pair[0] });
+    }
+    if (url.hostname === "peer.internal") {
+      const ownerUserId = request.headers.get("X-D7-Owner-User-Id")?.trim() ?? "";
+      const callerEnvironmentId = request.headers.get("X-D7-Peer-Environment-Id")?.trim() ?? "";
+      const callerLabel =
+        decodeHeaderValue(request.headers.get("X-D7-Peer-Label")).trim() || callerEnvironmentId;
+      if (!ownerUserId || machine.owner !== ownerUserId) {
+        return new Response(null, { status: 403 });
+      }
+      if (!callerEnvironmentId) {
+        return new Response(null, { status: 400 });
+      }
+      if (!isAllowedPeerPath(url.pathname, request.method)) {
+        return new Response(null, { status: 404 });
+      }
+      const host = this.host;
+      if (!host) {
+        return Response.json({ error: "peer_offline" }, { status: 503 });
+      }
+      const headers: Record<string, string> = {};
+      for (const [k, v] of request.headers) {
+        if (PEER_REQUEST_HEADERS.has(k.toLowerCase())) headers[k.toLowerCase()] = v;
+      }
+      const path = url.pathname + url.search;
+      if (url.pathname === "/api/links/thread/stream") {
+        if (this.peerStreams.size >= MAX_PEER_STREAMS) {
+          return Response.json({ error: "too_many_peer_streams" }, { status: 429 });
+        }
+        const streamId = randomToken();
+        let streamController: ReadableStreamDefaultController<Uint8Array> | null = null;
+        let streamClosed = false;
+        const closeStream = (error?: Error) => {
+          if (streamClosed) return;
+          streamClosed = true;
+          const entry = this.peerStreams.get(streamId);
+          if (entry) {
+            clearTimeout(entry.headTimer);
+            this.peerStreams.delete(streamId);
+          }
+          try {
+            if (error) streamController?.error(error);
+            else streamController?.close();
+          } catch {
+            // Stream already closed or errored.
+          }
+        };
+        const notifyHostClose = () => {
+          try {
+            this.host?.send(JSON.stringify(["peer-stream-close", streamId]));
+          } catch {
+            // Host socket may already be closed.
+          }
+        };
+        const readable = new ReadableStream<Uint8Array>(
+          {
+            start: (controller) => {
+              streamController = controller;
+            },
+            cancel: () => {
+              closeStream();
+              notifyHostClose();
+            },
+          },
+          new ByteLengthQueuingStrategy({ highWaterMark: PEER_STREAM_MAX_QUEUED_BYTES }),
+        );
+        const head = await new Promise<{
+          status: number;
+          headers?: Record<string, string>;
+          body?: string;
+        }>((resolveHead) => {
+          const headTimer = setTimeout(() => {
+            const entry = this.peerStreams.get(streamId);
+            if (entry && !entry.headSettled) {
+              entry.headSettled = true;
+              resolveHead({ status: 504 });
+              closeStream();
+              notifyHostClose();
+            }
+          }, PEER_STREAM_HEAD_TIMEOUT_MS);
+          this.peerStreams.set(streamId, {
+            resolveHead,
+            headSettled: false,
+            headTimer,
+            enqueue: (chunk) => {
+              if (streamClosed) return;
+              const desired = streamController?.desiredSize ?? 0;
+              if (desired <= 0) {
+                closeStream(new Error("peer_stream_backpressure"));
+                notifyHostClose();
+                return;
+              }
+              try {
+                streamController?.enqueue(chunk);
+              } catch {
+                closeStream();
+                notifyHostClose();
+              }
+            },
+            close: () => closeStream(),
+          });
+          try {
+            host.send(
+              JSON.stringify([
+                "peer-stream-open",
+                streamId,
+                { path, headers, callerEnvironmentId, callerLabel },
+              ]),
+            );
+          } catch {
+            const entry = this.peerStreams.get(streamId);
+            if (entry && !entry.headSettled) {
+              entry.headSettled = true;
+              resolveHead({ status: 503 });
+            }
+            closeStream();
+          }
+        });
+        if (head.status !== 200) {
+          closeStream();
+          return new Response(
+            head.body ? Uint8Array.from(atob(head.body), (c) => c.charCodeAt(0)) : null,
+            { status: head.status, headers: head.headers ?? {} },
+          );
+        }
+        return new Response(readable, { status: head.status, headers: head.headers ?? {} });
+      }
+      const declaredLength = Number(request.headers.get("content-length") ?? "");
+      if (Number.isFinite(declaredLength) && declaredLength > PEER_HTTP_MAX_BODY_BYTES) {
+        return new Response(null, { status: 413 });
+      }
+      const deadlineMs =
+        url.pathname === "/.well-known/t3/environment"
+          ? PEER_PROBE_TIMEOUT_MS
+          : PEER_HTTP_TIMEOUT_MS;
+      const hostTimeoutMs = Math.max(1_000, deadlineMs - 5_000);
+      const reply = await this.callPeerHttp({
+        method: request.method,
+        path,
+        headers,
+        body: request.body,
+        callerEnvironmentId,
+        callerLabel,
+        deadlineMs,
+        hostTimeoutMs,
+        signal: request.signal,
+      });
+      return new Response(
+        reply.body ? Uint8Array.from(atob(reply.body), (c) => c.charCodeAt(0)) : null,
+        { status: reply.status, headers: reply.headers ?? {} },
+      );
     }
     if (url.hostname === "collab.internal") {
       if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
@@ -1769,6 +2257,52 @@ export class MachineDO extends DurableObject<AppEnv> {
       this.pending.get(id)?.(JSON.parse(value) as Reply);
       return;
     }
+    if (op === "peer-access") {
+      this.writePeerAccessSync(value);
+      return;
+    }
+    if (op === "peer-stream-head") {
+      const entry = this.peerStreams.get(id);
+      if (entry && !entry.headSettled) {
+        entry.headSettled = true;
+        clearTimeout(entry.headTimer);
+        try {
+          const parsed = JSON.parse(value) as {
+            status?: number;
+            headers?: Record<string, string>;
+            body?: string;
+          };
+          entry.resolveHead({
+            status: typeof parsed.status === "number" ? parsed.status : 502,
+            ...(parsed.headers ? { headers: parsed.headers } : {}),
+            ...(typeof parsed.body === "string" ? { body: parsed.body } : {}),
+          });
+        } catch {
+          entry.resolveHead({ status: 502 });
+          entry.close();
+        }
+      }
+      return;
+    }
+    if (op === "peer-stream-chunk") {
+      const entry = this.peerStreams.get(id);
+      if (entry && typeof value === "string") {
+        entry.enqueue(Uint8Array.from(atob(value), (c) => c.charCodeAt(0)));
+      }
+      return;
+    }
+    if (op === "peer-stream-close") {
+      const entry = this.peerStreams.get(id);
+      if (entry) {
+        if (!entry.headSettled) {
+          entry.headSettled = true;
+          clearTimeout(entry.headTimer);
+          entry.resolveHead({ status: 503 });
+        }
+        entry.close();
+      }
+      return;
+    }
     if (op === "ping") {
       ws.send('["pong"]');
       return;
@@ -1849,6 +2383,15 @@ export class MachineDO extends DurableObject<AppEnv> {
       finish({ status: 503 });
     }
     this.pending.clear();
+    for (const entry of this.peerStreams.values()) {
+      if (!entry.headSettled) {
+        entry.headSettled = true;
+        clearTimeout(entry.headTimer);
+        entry.resolveHead({ status: 503 });
+      }
+      entry.close();
+    }
+    this.peerStreams.clear();
   }
   private handleSocketDisconnect(ws: WebSocket) {
     if (this.link.owns(ws)) {

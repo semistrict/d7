@@ -22,7 +22,6 @@ const SETTINGS_ROUTE_ROW_ID: Readonly<
   Environments: "environments",
   Environment: "environments",
   AddEnvironment: "environments",
-  LinkEnvironment: "environments",
   LinkedEnvironments: "environments",
   EnvironmentRoute: "environments",
   EnvironmentDiagnosis: "environments",

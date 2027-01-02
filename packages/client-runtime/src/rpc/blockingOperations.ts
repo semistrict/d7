@@ -78,8 +78,6 @@ const BLOCKING_METHOD_KINDS: Readonly<Record<string, BlockingRpcOperationKind>> 
   [WS_METHODS.serverRunStorageCleanup]: "server.cleanup",
   [WS_METHODS.serverReclaimDatabaseSpace]: "server.cleanup",
   [WS_METHODS.guestShareCreate]: "share.create",
-  [WS_METHODS.peerLinksLink]: "environment.link",
-  [WS_METHODS.peerLinksUnlink]: "environment.link",
 };
 
 const BLOCKING_PROJECT_MUTATION_KINDS: Readonly<Record<string, BlockingRpcOperationKind>> = {

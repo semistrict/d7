@@ -3,6 +3,7 @@ import {
   AuthAdministrativeClientScopes,
   AuthOrchestrationOperateScope,
 } from "@t3tools/contracts/auth";
+import { DOCKYARD_VOICE_TRANSCRIBE_PATH } from "@t3tools/shared/dockyardVoice";
 import { ORB_SESSION_PATH, ORB_SUMMARY_PATH } from "@t3tools/shared/orbOpenAi";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
@@ -284,6 +285,7 @@ const handleDockyardHttpProxy = Effect.fn("DockyardProxy.http")(function* (
   const accept = request.headers.accept;
   if (accept) headers.Accept = accept;
 
+  const upstreamTimeoutMs = pathname === DOCKYARD_VOICE_TRANSCRIBE_PATH ? 120_000 : 30_000;
   const upstreamUrl = `${creds.origin}${pathname}${search}`;
   const upstream = yield* Effect.tryPromise({
     try: async (signal) => {
@@ -292,7 +294,7 @@ const handleDockyardHttpProxy = Effect.fn("DockyardProxy.http")(function* (
         headers,
         ...(bodyBuffer && bodyBuffer.byteLength > 0 ? { body: Buffer.from(bodyBuffer) } : {}),
         redirect: "manual",
-        signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
+        signal: AbortSignal.any([signal, AbortSignal.timeout(upstreamTimeoutMs)]),
       });
       const responseBytes = new Uint8Array(await response.arrayBuffer());
       const responseContentType = response.headers.get("content-type");

@@ -1,6 +1,7 @@
 import { T, useGT, useMessages, Var } from "gt-react";
 import { ArrowUpIcon, PencilIcon, XIcon } from "lucide-react";
 import { useEffect, useState, type KeyboardEvent } from "react";
+import { RichText } from "../../RichText";
 import { markdownProseDirection } from "~/textDirection";
 import { formatRelativeElapsed } from "@t3tools/client-runtime/relative-time";
 import { DockyardMemberAvatar } from "../DockyardMemberAvatar";
@@ -16,7 +17,6 @@ import {
   loadThreadPromptSuggestions,
   useThreadPromptSuggestions,
 } from "./multiplayerLiveStore";
-import { RichMentionText } from "./RichMentionText";
 
 export interface ThreadPromptSuggestionsTrayProps {
   readonly threadId: string;
@@ -308,12 +308,11 @@ function ThreadPromptSuggestionsTrayConnected({
               </div>
             ) : (
               <div className="flex flex-col gap-0.5 pl-5.5">
-                <p
-                  dir={markdownProseDirection(suggestion.text)}
-                  className="text-xs leading-relaxed whitespace-pre-wrap text-foreground"
-                >
-                  <RichMentionText text={suggestion.text} />
-                </p>
+                <RichText
+                  text={suggestion.text}
+                  typed
+                  className="text-xs leading-relaxed text-foreground"
+                />
                 {!isOwner ? (
                   <p className="text-2xs text-muted-foreground">
                     <T>

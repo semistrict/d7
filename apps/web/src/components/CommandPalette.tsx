@@ -1,3 +1,4 @@
+import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { type MessageResolver } from "../i18n/messages";
@@ -2704,6 +2705,7 @@ function OpenCommandPaletteDialog(props: {
           workspaceFolder.mode === "project-directory"
             ? gt`Project folder updated`
             : gt`Thread workspace updated`,
+        data: { about: formatThreadLink(workspaceFolder.thread) },
       });
       close();
       return;

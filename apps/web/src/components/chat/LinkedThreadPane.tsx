@@ -23,7 +23,6 @@ import {
   ReadOnlyComposerStatus,
 } from "./ReadOnlyComposerBar";
 import { Spinner } from "../ui/spinner";
-import { toastManager } from "../ui/toast";
 import type { MessagesTimelineHistoryControls } from "./MessagesTimeline";
 import { ReadOnlyThreadTimeline } from "./ReadOnlyThreadTimeline";
 
@@ -110,14 +109,7 @@ export function LinkedThread(props: {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- pairing starts a network exchange with another machine, once when a moved thread opens
   useEffect(() => autoConnect(), []);
   const connect = async () => {
-    const outcome = await connection.connect();
-    if (outcome.type === "connected") {
-      toastManager.add({
-        type: "success",
-        title: gt`Connected to ${{ label }}`,
-        description: gt`This device is paired with it and can use its threads.`,
-      });
-    }
+    await connection.connect();
   };
   const connectNotice: ComposerBannerStackItem | null =
     connectState.phase === "connecting"

@@ -42,6 +42,7 @@ import { composerFloatingLayerProps } from "./composerEventScope";
 export interface RightPanelSelectionQuoteActions {
   readonly cite: (quote: ReviewCommentContext, options?: { readonly focus?: boolean }) => boolean;
   readonly updateComment: (quote: ReviewCommentContext) => void;
+  readonly onCommitCite?: ((quote: ReviewCommentContext) => void) | undefined;
   readonly remove: (quoteId: string) => void;
   readonly submitAndSend?: (() => boolean) | undefined;
   readonly focusComposer?: (() => void) | undefined;
@@ -314,9 +315,14 @@ export function ProseSelectionToolbar({
   const commitComment = (comment: string): boolean => {
     if (!pendingComment) return true;
     const trimmed = comment.trim();
+    const updated =
+      trimmed !== pendingComment.quote.text
+        ? { ...pendingComment.quote, text: trimmed }
+        : pendingComment.quote;
     if (trimmed !== pendingComment.quote.text) {
-      actions.updateComment({ ...pendingComment.quote, text: trimmed });
+      actions.updateComment(updated);
     }
+    actions.onCommitCite?.(updated);
     return true;
   };
 
@@ -352,6 +358,11 @@ export function ProseSelectionToolbar({
       }
     : undefined;
 
+  const menuPortalTarget =
+    viewport?.closest<HTMLElement>('[data-slot="dialog-viewport"]') ??
+    portalContainer ??
+    view.document.body;
+
   return (
     <>
       {selection
@@ -364,7 +375,7 @@ export function ProseSelectionToolbar({
               onAskInSideChat={askInSideChat}
               dismiss={dismissToolbar}
             />,
-            portalContainer ?? view.document.body,
+            menuPortalTarget,
           )
         : null}
       {pendingComment ? (

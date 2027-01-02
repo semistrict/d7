@@ -106,10 +106,15 @@ declare module "virtual:d7-cloud-vm-guest" {
     readonly backing?: CladefsCellStoreInstance;
     readonly base?: unknown;
     readonly deferBackingFlush?: boolean;
+    readonly maxCacheBytes?: number;
   }) => DoSqliteBlockDeviceInstance;
 
+  export const SqliteSwapDevice: new (opts: {
+    readonly sql: SqlStorageLike;
+    readonly size: number;
+  }) => unknown;
+
   export const SparseBase: {
-    new (size: number, blocks: Map<number, Uint8Array>): unknown;
     fromKwsparse(decoded: unknown): unknown;
   };
 
@@ -143,6 +148,20 @@ declare module "virtual:d7-cloud-vm-guest" {
     readonly signal: number | null;
   }
 
+  export interface GuestProgram {
+    readonly pid: number;
+    readonly stdin: WritableStream<Uint8Array | string>;
+    readonly stdout: ReadableStream<Uint8Array>;
+    readonly stderr: ReadableStream<Uint8Array>;
+    kill(signal: string): void;
+    close(): Promise<void>;
+    readonly ended: Promise<
+      | { type: "exit"; code: number }
+      | { type: "signal"; signal: number }
+      | { type: "closed" | "lost" }
+    >;
+  }
+
   export interface WorkerLinuxVmInstance {
     readonly booted: boolean;
     boot(): Promise<void>;
@@ -154,20 +173,8 @@ declare module "virtual:d7-cloud-vm-guest" {
     spawn(
       cmd: string,
       args: string[],
-      opts: { cwd: string; signal: AbortSignal },
-    ): Promise<{
-      readonly pid: number;
-      stdin: WritableStream<Uint8Array | string>;
-      stdout: ReadableStream<Uint8Array>;
-      stderr: ReadableStream<Uint8Array>;
-      kill(signal: string): void;
-      close(): Promise<void>;
-      ended: Promise<
-        | { type: "exit"; code: number }
-        | { type: "signal"; signal: number }
-        | { type: "closed" | "lost" }
-      >;
-    }>;
+      opts: Omit<WorkerVmExecOptions, "input" | "signal"> & { readonly signal: AbortSignal },
+    ): Promise<GuestProgram>;
     sync(timeoutMs?: number): Promise<void>;
     stop(reason?: string): Promise<void>;
   }
@@ -179,6 +186,7 @@ declare module "virtual:d7-cloud-vm-guest" {
       { readonly module: WebAssembly.Module; readonly memSize: number }
     >;
     readonly disks?: Array<unknown>;
+    readonly swap?: unknown;
     readonly memoryMiB?: number;
     readonly memoryFallbackMiB?: Array<number>;
     readonly cmdline?: string;
@@ -189,7 +197,9 @@ declare module "virtual:d7-cloud-vm-guest" {
           readonly connect: typeof import("cloudflare:sockets").connect;
         };
     readonly hotbed?: { readonly baseUrl?: string; readonly token?: string } | false;
-    readonly curl?: Record<string, unknown> | false;
+    readonly git?:
+      | { readonly authorize?: (url: URL) => Promise<Record<string, string> | undefined> }
+      | false;
     readonly log?: (msg: string) => void;
   }) => WorkerLinuxVmInstance;
 
@@ -198,8 +208,7 @@ declare module "virtual:d7-cloud-vm-guest" {
     string,
     { readonly module: WebAssembly.Module; readonly memSize: number }
   >;
-  export const DATA_BLOCKS: ReadonlyArray<readonly [number, string]>;
-  export const DATA_DISK_SIZE_BYTES: number;
+  export const DATA_KWSPARSE_GZ_B64: string;
   export const TOOLS_KWSPARSE_GZ_B64: string;
   export const cladefsWasm: unknown;
   export const cladefsWasmMod: WebAssembly.Module;

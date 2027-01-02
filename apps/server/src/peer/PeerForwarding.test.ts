@@ -14,9 +14,10 @@ import {
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
 import { managedPolicyDeniedMessage } from "@t3tools/contracts/managedPolicy";
-import type {
-  OrchestrationV2DomainEvent,
-  OrchestrationV2Run,
+import {
+  OrchestrationV2ThreadProjectionJson,
+  type OrchestrationV2DomainEvent,
+  type OrchestrationV2Run,
 } from "@t3tools/contracts/orchestrationV2";
 import { OrchestratorMcpThreadListItem } from "@t3tools/contracts/orchestratorMcp";
 import { Project } from "@t3tools/contracts/project";
@@ -38,6 +39,7 @@ import * as McpServer from "effect/ai/McpServer";
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
+import * as DockyardTaskClient from "../cloud/DockyardTaskClient.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
@@ -60,7 +62,13 @@ import * as SourceControlRepositoryService from "../sourceControl/SourceControlR
 import * as PeerForwarding from "./PeerForwarding.ts";
 import * as PeerLinks from "./PeerLinks.ts";
 import * as PeerMcpClient from "./PeerMcpClient.ts";
-import { descriptorOf, layerLinkingEnvironment, linkTo, servePeer } from "./PeerLinks.testkit.ts";
+import {
+  descriptorOf,
+  layerLinkingEnvironment,
+  linkTo,
+  saveThread,
+  servePeer,
+} from "./PeerLinks.testkit.ts";
 
 const laptop = descriptorOf("environment-laptop", "Laptop");
 const box = descriptorOf("environment-box", "Box");
@@ -558,7 +566,7 @@ const makeLaptop = Effect.gen(function* () {
     Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
   );
   const layerHere = Layer.mergeAll(
-    McpHttpServer.layerOrchestratorToolkit,
+    McpHttpServer.layerOrchestratorToolkit.pipe(Layer.provide(DockyardTaskClient.layer)),
     McpHttpServer.layerProjectRegistration,
     McpHttpServer.layerThreadToolkit,
   ).pipe(
@@ -639,7 +647,7 @@ const setupLinked = (access: AuthMcpClientAccess = "auto") =>
     const b = yield* serveBox(seen, linkSession);
     const a = yield* makeLaptop;
     yield* linkTo(a.links, b, access);
-    yield* Ref.set(linkSession, (yield* b.linkedSessions)[0]!.sessionId);
+    yield* Ref.set(linkSession, `d7-peer:${laptop.environmentId}`);
     return { a, b, seen };
   });
 
@@ -779,7 +787,7 @@ it.effect(
         const b = yield* serveBox(seen, linkSession);
         const linking = yield* Layer.build(layerLinkingEnvironment(laptop));
         yield* linkTo(Context.get(linking, PeerLinks.PeerLinks), b);
-        yield* Ref.set(linkSession, (yield* b.linkedSessions)[0]!.sessionId);
+        yield* Ref.set(linkSession, `d7-peer:${laptop.environmentId}`);
 
         const readThread = Effect.gen(function* () {
           const forwarding = yield* PeerForwarding.PeerForwarding;
@@ -830,11 +838,7 @@ it.effect(
         const links = yield* Context.get(locked, PeerLinks.PeerLinks).list;
         const message = managedPolicyDeniedMessage(policy.organization, "linked environments");
         expect.soft(read).toMatchObject({ _tag: "Failure", failure: { message } });
-        expect
-          .soft(links)
-          .toMatchObject([
-            { environmentId: box.environmentId, status: "unreachable", lastError: message },
-          ]);
+        expect.soft(links).toEqual([]);
         expect.soft(yield* Ref.get(b.probes)).toBe(0);
         expect(yield* Ref.get(b.bearers)).toHaveLength(0);
       }),
@@ -1133,6 +1137,149 @@ it.effect("refuses what a linked environment cannot take before anything leaves"
         expect(failureOf(relayed), name).toMatchObject({ code: "capability_denied" });
       }
       expect(yield* Ref.get(b.bearers)).toEqual([]);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+const encodeProjection = Schema.encodeUnknownEffect(OrchestrationV2ThreadProjectionJson);
+
+/** What a machine uploads to Dockyard 7 for a thread with one exchange and a command between. */
+const savedExchange = (threadId: ThreadId) => {
+  const item = (type: string, position: number, fields: object) => ({
+    position,
+    visibility: "local" as const,
+    sourceThreadId: threadId,
+    sourceItemId: TurnItemId.make(`item:${position}`),
+    item: {
+      id: TurnItemId.make(`item:${position}`),
+      threadId,
+      runId: boxRun,
+      nodeId: null,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: position,
+      type,
+      status: "completed" as const,
+      title: null,
+      startedAt: null,
+      completedAt: null,
+      updatedAt: DateTime.makeUnsafe(0),
+      ...fields,
+    },
+  });
+  const visibleTurnItems = [
+    item("user_message", 0, {
+      messageId: MessageId.make("msg:ask"),
+      createdBy: "user",
+      creationSource: "web",
+      inputIntent: "turn_start",
+      text: "Coordinate the release.",
+      attachments: [],
+    }),
+    item("command_execution", 1, { input: "git status", output: "clean" }),
+    item("assistant_message", 2, {
+      messageId: MessageId.make("msg:reply"),
+      text: "Tagged v2. Next: publish.",
+      streaming: false,
+    }),
+  ];
+  return encodeProjection({
+    ...idleThreadProjection(liveThreadShell(threadId)),
+    runs: [makeRun(threadId, "running")],
+    visibleTurnItems,
+    updatedAt: DateTime.makeUnsafe("2026-12-31T10:00:00.000Z"),
+  });
+};
+
+it.effect("reads the copy Dockyard 7 saved when a thread's machine cannot be reached", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { a, b } = yield* setupLinked("auto");
+      yield* Ref.set(b.online, false);
+      const read = (args: object, environmentId = box.environmentId) =>
+        a.call("thread:laptop-full", "t3_thread_read", {
+          environmentId,
+          threadId: boxThread,
+          ...args,
+        });
+
+      // With no copy, the agent hears why the machine could not be read.
+      expect(failureOf(yield* read({}))).toMatchObject({
+        code: "orchestration_error",
+        message: expect.stringContaining("offline"),
+      });
+
+      const projection = yield* savedExchange(boxThread);
+      yield* saveThread(a.links, box.environmentId, boxThread, {
+        projection,
+        hasMoreHistory: true,
+      });
+      const newest = yield* read({});
+      expect(newest.isError).toBe(false);
+      expect(newest.structuredContent).toMatchObject({
+        thread: {
+          threadId: boxThread,
+          link: expect.stringContaining(`t3-thread://v2/${box.environmentId}/${boxThread}`),
+        },
+        recentRuns: [{ runId: boxRun }],
+        items: [
+          { position: 0, text: "Coordinate the release." },
+          { position: 2, text: "Tagged v2. Next: publish." },
+        ],
+        savedCopy: {
+          partial: true,
+          asOf: "2026-12-31T10:00:00.000Z",
+          note: expect.stringMatching(/^PARTIAL/),
+        },
+      });
+
+      // It pages like a live read. A live read's cursor past its end shows the newest items.
+      const last = yield* read({ limit: 1 });
+      expect(last.structuredContent).toMatchObject({
+        items: [{ position: 2 }],
+        earlierPosition: 2,
+      });
+      const before = yield* read({ limit: 1, beforePosition: 2, view: "activity" });
+      expect(before.structuredContent).toMatchObject({
+        items: [{ position: 1, commandInput: "git status", commandOutput: "clean" }],
+        hasMore: true,
+        savedCopy: { partial: true },
+      });
+      const caughtUp = yield* read({ afterPosition: 2 });
+      expect(caughtUp.structuredContent).toMatchObject({ items: [], hasMore: false });
+      const liveCursor = yield* read({ afterPosition: 340 });
+      expect(liveCursor.structuredContent).toMatchObject({
+        items: [{ position: 0 }, { position: 2 }],
+      });
+
+      // A teammate's machine or a cloud environment has no link here at all.
+      const elsewhere = EnvironmentId.make("environment-elsewhere");
+      yield* saveThread(a.links, elsewhere, boxThread, { projection });
+      const unlinked = yield* read({}, elsewhere);
+      expect(unlinked.structuredContent).toMatchObject({
+        thread: { link: expect.stringContaining(`t3-thread://v2/${elsewhere}/${boxThread}`) },
+        savedCopy: { partial: false },
+      });
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("a machine that turned access off is not read from its saved copy", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { a, b } = yield* setupLinked("auto");
+      yield* b.setAccess("off");
+      yield* Ref.set(b.online, false);
+      yield* saveThread(a.links, box.environmentId, boxThread, {
+        projection: yield* savedExchange(boxThread),
+      });
+      const refused = yield* a.call("thread:laptop-full", "t3_thread_read", {
+        environmentId: box.environmentId,
+        threadId: boxThread,
+      });
+      expect(failureOf(refused)).toMatchObject({ code: "capability_denied" });
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

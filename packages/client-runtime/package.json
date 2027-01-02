@@ -132,13 +132,10 @@
     "./handoff-request": "./src/handoffRequest.ts",
     "./environment-access": "./src/environmentAccess.ts",
     "./qr-code-path": "./src/qrCodePath.ts",
-    "./environments-map": "./src/environmentsMap.ts",
-    "./link-batch": "./src/linkBatch.ts",
     "./cloud-environment-presentation": "./src/cloudEnvironmentPresentation.ts",
     "./refresh-providers": "./src/refreshProviders.ts",
     "./environment-page": "./src/environmentPage.ts",
     "./environment-editing": "./src/environmentEditing.ts",
-    "./link-form": "./src/linkForm.ts",
     "./pull-request-routing-options": "./src/pullRequestRoutingOptions.ts",
     "./link-request": "./src/linkRequest.ts",
     "./scheduled-task-destination": "./src/scheduledTaskDestination.ts",
@@ -361,7 +358,8 @@
     "./composer-editor/selection": "./src/composerEditor/selection.ts",
     "./composer-editor/attachment-insertion": "./src/composerEditor/attachmentInsertion.ts",
     "./composer-editor/markdown-math": "./src/composerEditor/markdownMath.ts",
-    "./state/sidePanels": "./src/state/sidePanels.ts"
+    "./state/sidePanels": "./src/state/sidePanels.ts",
+    "./voice-input/browser": "./src/voice-input/browser/index.ts"
   },
   "dependencies": {
     "@lunora/client": "1.0.0-alpha.354",

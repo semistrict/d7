@@ -1,5 +1,8 @@
 import { Link, useLocation, useNavigate, useRouter } from "@tanstack/react-router";
-import { buildWorkstreamShareUrl } from "@t3tools/client-runtime/dockyard-references";
+import {
+  buildWorkstreamShareUrl,
+  formatWorkstreamMarkdownLink,
+} from "@t3tools/client-runtime/dockyard-references";
 import {
   createSharedThreadProjectLookup,
   filterSharedThreads,
@@ -12,10 +15,12 @@ import type { ContextMenuSource } from "@t3tools/contracts/ipc";
 import {
   filterWorkstreams,
   isClosedWorkstreamStatus,
+  resolveWorkstreamCoordinatorAvatarSeed,
   slugifyWorkstreamTitle,
   type FilterWorkstreamsThreadLike,
   type WorkstreamStatus,
 } from "@t3tools/client-runtime/workstreams";
+import { resolvePersistentAgentAvatarTint } from "@t3tools/shared/persistentAgentAvatar";
 import * as Arr from "effect/Array";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import {
@@ -113,6 +118,7 @@ import {
   useWorkstreamDetails,
   useWorkstreamPeers,
   useWorkstreams,
+  type ActiveWorkstreamHighlight,
 } from "./multiplayerLiveStore";
 import { PeerAvatarStack } from "./PeerAvatarStack";
 import { getPrimaryProjectRepoSlug } from "./threadLaunchTarget";
@@ -173,6 +179,8 @@ function WorkstreamSidebarRow({
   workstream,
   active,
   filtered,
+  workstreamHighlight,
+  workstreamTint,
   isRenaming,
   renamingTitle,
   onRenameTitleChange,
@@ -184,6 +192,8 @@ function WorkstreamSidebarRow({
   readonly workstream: WorkstreamSummary;
   readonly active: boolean;
   readonly filtered: boolean;
+  readonly workstreamHighlight?: "active" | "peer" | undefined;
+  readonly workstreamTint?: string | undefined;
   readonly isRenaming: boolean;
   readonly renamingTitle: string;
   readonly onRenameTitleChange: (title: string) => void;
@@ -200,6 +210,13 @@ function WorkstreamSidebarRow({
   const totalTasks = workstream.taskCount ?? 0;
   const doneTasks = workstream.doneTaskCount ?? 0;
   const isClosed = isClosedWorkstreamStatus(workstream.status);
+  const effectiveHighlight = workstreamTint === undefined ? undefined : workstreamHighlight;
+  const workstreamRowStyle =
+    effectiveHighlight !== undefined && workstreamTint !== undefined
+      ? ({ "--workstream-tint": workstreamTint } as React.CSSProperties)
+      : undefined;
+  const peerTextClassName =
+    effectiveHighlight === "peer" ? "text-sidebar-foreground/90" : undefined;
 
   if (isRenaming) {
     return (
@@ -209,6 +226,9 @@ function WorkstreamSidebarRow({
           variant={filtered && !active ? "outline" : "default"}
           size="sm"
           data-workstream-filtered={filtered ? "true" : undefined}
+          data-workstream-highlight={effectiveHighlight}
+          style={workstreamRowStyle}
+          className={peerTextClassName}
           render={<div />}
         >
           <WorkstreamAvatar workstream={workstream} size={16} className="size-4" />
@@ -239,6 +259,9 @@ function WorkstreamSidebarRow({
             size="sm"
             data-touch-menu
             data-workstream-filtered={filtered ? "true" : undefined}
+            data-workstream-highlight={effectiveHighlight}
+            style={workstreamRowStyle}
+            className={peerTextClassName}
             onContextMenu={handleContextMenu}
             onKeyDown={openContextMenuFromKeyboard}
             render={
@@ -516,6 +539,12 @@ function CreateWorkstreamDialog({
     toastManager.add({
       type: "success",
       title: gt`Created workstream`,
+      data: {
+        about: formatWorkstreamMarkdownLink({
+          workstreamId: createdWorkstream.id,
+          title: createdWorkstream.title,
+        }),
+      },
     });
     void navigate({
       to: "/workstreams/$workstreamId",
@@ -807,16 +836,25 @@ function SharedThreadSidebarRow({
   thread,
   resolvedProject,
   active,
+  workstreamHighlight,
+  workstreamTint,
   onSelect,
 }: {
   readonly thread: ThreadAccessSummary;
   readonly resolvedProject: ResolvedSharedThreadProject<Project>;
   readonly active: boolean;
+  readonly workstreamHighlight?: "active" | "peer" | undefined;
+  readonly workstreamTint?: string | undefined;
   readonly onSelect: () => void;
 }) {
   const gt = useGT();
   const peers = useThreadPeers(thread.threadId);
   const title = thread.title?.trim() || gt`Shared thread`;
+  const effectiveHighlight = workstreamTint === undefined ? undefined : workstreamHighlight;
+  const workstreamRowStyle =
+    effectiveHighlight !== undefined && workstreamTint !== undefined
+      ? ({ "--workstream-tint": workstreamTint } as React.CSSProperties)
+      : undefined;
   const roleCue =
     thread.accessMode === "private" ? (
       <LockIcon aria-label={gt`Private`} className="size-3 shrink-0 text-muted-foreground/80" />
@@ -853,6 +891,8 @@ function SharedThreadSidebarRow({
         <SidebarMenuButton
           isActive={active}
           size="sm"
+          data-workstream-highlight={effectiveHighlight}
+          style={workstreamRowStyle}
           render={
             <Link
               to="/$environmentId/$threadId"
@@ -864,7 +904,13 @@ function SharedThreadSidebarRow({
           {rowContent}
         </SidebarMenuButton>
       ) : (
-        <SidebarMenuButton isActive={active} size="sm" disabled>
+        <SidebarMenuButton
+          isActive={active}
+          size="sm"
+          disabled
+          data-workstream-highlight={effectiveHighlight}
+          style={workstreamRowStyle}
+        >
           {rowContent}
         </SidebarMenuButton>
       )}
@@ -991,6 +1037,7 @@ export interface WorkstreamsSidebarSectionProps {
   readonly searchQuery?: string;
   readonly threads?: ReadonlyArray<FilterWorkstreamsThreadLike>;
   readonly localProjects?: readonly Project[];
+  readonly activeWorkstreamHighlight?: ActiveWorkstreamHighlight | null | undefined;
 }
 
 function WorkstreamsSidebarSectionConnected({
@@ -1001,6 +1048,7 @@ function WorkstreamsSidebarSectionConnected({
   searchQuery,
   threads,
   localProjects,
+  activeWorkstreamHighlight,
 }: WorkstreamsSidebarSectionProps & {
   readonly context: DockyardContext;
 }) {
@@ -1100,6 +1148,12 @@ function WorkstreamsSidebarSectionConnected({
         type: "error",
         title: gt`Could not rename workstream`,
         description: result.error,
+        data: {
+          about: formatWorkstreamMarkdownLink({
+            workstreamId: current.id,
+            title: current.originalTitle,
+          }),
+        },
       });
       return;
     }
@@ -1119,6 +1173,9 @@ function WorkstreamsSidebarSectionConnected({
         type: "error",
         title: gt`Could not update workstream`,
         description: result.error,
+        data: {
+          about: formatWorkstreamMarkdownLink({ workstreamId: workstreamId, title: latest.title }),
+        },
       });
       return;
     }
@@ -1135,6 +1192,9 @@ function WorkstreamsSidebarSectionConnected({
         type: "error",
         title: gt`Could not update workstream`,
         description: result.error,
+        data: {
+          about: formatWorkstreamMarkdownLink({ workstreamId: ws.id, title: current.title }),
+        },
       });
       return;
     }
@@ -1150,7 +1210,9 @@ function WorkstreamsSidebarSectionConnected({
         type: "success",
         title:
           nextStatus === "completed" ? gt`Marked workstream completed` : gt`Archived workstream`,
-        description: current.title,
+        data: {
+          about: formatWorkstreamMarkdownLink({ workstreamId: ws.id, title: current.title }),
+        },
         actionProps: {
           children: gt`Undo`,
           onClick: () => {
@@ -1173,6 +1235,7 @@ function WorkstreamsSidebarSectionConnected({
         type: "error",
         title: gt`Could not delete workstream`,
         description: result.error,
+        data: { about: formatWorkstreamMarkdownLink({ workstreamId: ws.id, title: ws.title }) },
       });
       return;
     }
@@ -1365,12 +1428,25 @@ function WorkstreamsSidebarSectionConnected({
                 pathname === `/workstreams/${ws.id}`;
               const filtered = sidebarWorkstreamScopeId === ws.id;
               const isRenaming = renamingWorkstream?.id === ws.id;
+              const workstreamHighlight = active
+                ? "active"
+                : activeWorkstreamHighlight?.workstreamId === ws.id
+                  ? "peer"
+                  : undefined;
+              const workstreamTint =
+                workstreamHighlight === "active"
+                  ? resolvePersistentAgentAvatarTint(resolveWorkstreamCoordinatorAvatarSeed(ws))
+                  : workstreamHighlight === "peer"
+                    ? activeWorkstreamHighlight?.tint
+                    : undefined;
               return (
                 <WorkstreamSidebarRow
                   key={ws.id}
                   workstream={ws}
                   active={active}
                   filtered={filtered}
+                  workstreamHighlight={workstreamHighlight}
+                  workstreamTint={workstreamTint}
                   isRenaming={isRenaming}
                   renamingTitle={isRenaming ? renamingWorkstream.title : ws.title}
                   onRenameTitleChange={(nextTitle) =>
@@ -1412,6 +1488,7 @@ export interface SharedThreadsSidebarSectionProps {
   readonly excludedEnvironmentIds?: ReadonlySet<EnvironmentId>;
   readonly searchQuery?: string;
   readonly localProjects?: readonly Project[];
+  readonly activeWorkstreamHighlight?: ActiveWorkstreamHighlight | null | undefined;
 }
 
 function SharedThreadsSidebarSectionConnected({
@@ -1423,6 +1500,7 @@ function SharedThreadsSidebarSectionConnected({
   excludedEnvironmentIds,
   searchQuery,
   localProjects,
+  activeWorkstreamHighlight,
 }: SharedThreadsSidebarSectionProps & { readonly context: DockyardContext }) {
   const allSharedThreads = useSharedThreads();
   const cloudProjects = useCloudProjects();
@@ -1468,14 +1546,25 @@ function SharedThreadsSidebarSectionConnected({
           ? `/${encodeURIComponent(thread.environmentId)}/${encodeURIComponent(thread.threadId)}`
           : null;
         const rawPath = thread.environmentId ? `/${thread.environmentId}/${thread.threadId}` : null;
+        const isActive =
+          (encodedPath !== null && pathname === encodedPath) ||
+          (rawPath !== null && pathname === rawPath);
+        const workstreamHighlight =
+          activeWorkstreamHighlight == null ||
+          !activeWorkstreamHighlight.threadIds.has(thread.threadId)
+            ? undefined
+            : isActive
+              ? "active"
+              : "peer";
         return (
           <SharedThreadSidebarRow
             key={thread.threadId}
             thread={thread}
             resolvedProject={projectLookup.resolve(thread)}
-            active={
-              (encodedPath !== null && pathname === encodedPath) ||
-              (rawPath !== null && pathname === rawPath)
+            active={isActive}
+            workstreamHighlight={workstreamHighlight}
+            workstreamTint={
+              workstreamHighlight !== undefined ? activeWorkstreamHighlight?.tint : undefined
             }
             onSelect={closeMobileSidebar}
           />

@@ -764,6 +764,31 @@ export const OrchestratorMcpThreadTimelineItem = Schema.Struct({
 });
 export type OrchestratorMcpThreadTimelineItem = typeof OrchestratorMcpThreadTimelineItem.Type;
 
+/**
+ * Marks a read answered from the copy Dockyard 7 keeps of a thread, because the thread's machine
+ * could not be read. `partial`: the thread has older items the copy does not hold. `asOf`: the last
+ * change in the copy.
+ */
+export const OrchestratorMcpSavedThreadCopy = Schema.Struct({
+  partial: Schema.Boolean,
+  asOf: IsoDateTime,
+  note: Schema.String,
+});
+export type OrchestratorMcpSavedThreadCopy = typeof OrchestratorMcpSavedThreadCopy.Type;
+
+export const orchestratorMcpSavedThreadCopy = ({
+  partial,
+  asOf,
+}: Pick<OrchestratorMcpSavedThreadCopy, "partial" | "asOf">): OrchestratorMcpSavedThreadCopy => ({
+  partial,
+  asOf,
+  note: `${
+    partial
+      ? "PARTIAL saved copy: only the newest part of this thread. Its older items are only on its machine."
+      : "Saved copy of this thread, complete up to its last change."
+  } Dockyard 7 saved it; the thread's machine could not be read directly. Anything after ${asOf} may be missing, and a run shown as running may have ended. Positions count from the start of this copy, so never mix them with positions from a live read.`,
+});
+
 export const OrchestratorMcpThreadReadResult = Schema.Struct({
   thread: OrchestratorMcpThreadDetail,
   recentRuns: Schema.Array(OrchestratorMcpThreadRun),
@@ -774,6 +799,8 @@ export const OrchestratorMcpThreadReadResult = Schema.Struct({
   earlierPosition: Schema.optional(Schema.NullOr(NonNegativeInt)),
   /** How to read the rest of cut-off items; present only when an item has `textTruncated`. */
   note: Schema.optional(Schema.String),
+  /** Absent from a live read. */
+  savedCopy: Schema.optional(OrchestratorMcpSavedThreadCopy),
 });
 export type OrchestratorMcpThreadReadResult = typeof OrchestratorMcpThreadReadResult.Type;
 
@@ -799,7 +826,7 @@ export type OrchestratorMcpThreadReadItem = typeof OrchestratorMcpThreadReadItem
 /**
  * What `t3_thread_read` returns. Clients outside a thread (the CLI, linked environments on other
  * versions) get every `OrchestratorMcpThreadReadResult` field. An agent's items are short, and its
- * later pages only identify the thread.
+ * later pages only identify the thread. A `savedCopy` has only the thread fields the copy can vouch for.
  */
 export const OrchestratorMcpThreadReadPage = Schema.Struct({
   ...OrchestratorMcpThreadReadResult.fields,
@@ -1126,9 +1153,9 @@ export type OrchestratorMcpThreadHandoffResult = typeof OrchestratorMcpThreadHan
 export const OrchestratorMcpEnvironmentLink = Schema.Struct({
   environmentId: EnvironmentId,
   label: Schema.String,
-  /** Whether it answered just now. An expired link must be linked again there. */
+  /** Whether the environment is online and reachable through D7 Cloud right now. */
   status: Schema.Literals(["reachable", "unreachable", "expired"]),
-  /** The most the linked environment lets this one's agents do there. */
+  /** The most the target environment lets other machines on this D7 account do there. */
   access: AuthMcpClientAccess,
   expiresAt: IsoDateTime,
   lastError: Schema.NullOr(Schema.String),
@@ -1482,75 +1509,6 @@ export const OrchestratorMcpKeepQuestionOpenResult = Schema.Struct({
 });
 export type OrchestratorMcpKeepQuestionOpenResult =
   typeof OrchestratorMcpKeepQuestionOpenResult.Type;
-
-export const OrchestratorMcpEnvironmentLinkInput = Schema.Struct({
-  environmentId: Schema.optional(EnvironmentId).annotate({
-    description:
-      "The machine, when known, e.g. from a mentioned machine. Otherwise the user picks it in the card.",
-  }),
-  url: Schema.optional(TrimmedNonEmptyString).annotate({
-    description:
-      "Only an address the user gave: https, Tailscale, LAN or loopback. Never guess one.",
-  }),
-  hint: Schema.optional(TrimmedNonEmptyString).annotate({
-    description: 'The user\'s words for the machine, e.g. "vps". Preselects it in the card.',
-  }),
-  reason: Schema.optional(TrimmedNonEmptyString).annotate({
-    description: "One sentence for the card.",
-  }),
-  requestedAccess: Schema.optional(AuthMcpClientAccess).annotate({
-    description: "Suggested access. The user picks; default approval-required.",
-  }),
-  clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
-});
-export type OrchestratorMcpEnvironmentLinkInput = typeof OrchestratorMcpEnvironmentLinkInput.Type;
-
-export const OrchestratorMcpEnvironmentLinkResult = Schema.Union([
-  Schema.Struct({
-    status: Schema.Literal("pending").annotate({
-      description:
-        "The card is waiting for the user. Their answer arrives as a message in this thread.",
-    }),
-    turnItemId: TurnItemId,
-  }),
-  Schema.Struct({
-    status: Schema.Literal("linked"),
-    environmentId: EnvironmentId.annotate({
-      description: "Pass it as environmentId to act there; t3_environment_links lists it.",
-    }),
-    label: Schema.String,
-    access: AuthMcpClientAccess.annotate({ description: "The access the user chose." }),
-  }),
-  Schema.Struct({
-    status: Schema.Literals(["declined", "cancelled"]).annotate({
-      description:
-        "declined: the user chose not to. cancelled: the card closed unanswered, when the thread was stopped or archived.",
-    }),
-  }),
-  Schema.Struct({
-    status: Schema.Literal("failed"),
-    message: Schema.String.annotate({
-      description: "Why the other environment refused the link, as the user saw it.",
-    }),
-  }),
-]);
-export type OrchestratorMcpEnvironmentLinkResult = typeof OrchestratorMcpEnvironmentLinkResult.Type;
-
-export const OrchestratorMcpEnvironmentUnlinkInput = Schema.Struct({
-  environmentId: EnvironmentId.annotate({
-    description: "The linked environment to forget, from t3_environment_links.",
-  }),
-});
-export type OrchestratorMcpEnvironmentUnlinkInput =
-  typeof OrchestratorMcpEnvironmentUnlinkInput.Type;
-
-export const OrchestratorMcpEnvironmentUnlinkResult = Schema.Struct({
-  environmentId: EnvironmentId,
-  removed: Schema.Boolean,
-  endedThere: Schema.Boolean,
-});
-export type OrchestratorMcpEnvironmentUnlinkResult =
-  typeof OrchestratorMcpEnvironmentUnlinkResult.Type;
 
 export const OrchestratorMcpThreadWatchInput = Schema.Struct({
   background: Schema.optional(Schema.Boolean),

@@ -1,5 +1,9 @@
 import { useAtomValue } from "@effect/atom-react";
 import { toServerClock } from "@t3tools/client-runtime/clock";
+import {
+  buildWorkstreamShareUrl,
+  DOCKYARD_ORIGIN,
+} from "@t3tools/client-runtime/dockyard-references";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { managedRelaySessionAtom } from "@t3tools/client-runtime/relay";
 import {
@@ -25,7 +29,7 @@ import {
 } from "@t3tools/client-runtime/user-message";
 import {
   isJsonToolText,
-  threadReadTarget,
+  workRowThreadTarget,
   toolCallLines,
   turnItemDetailRevision,
   turnItemOutputText,
@@ -1562,7 +1566,7 @@ function WorkRowDetail(props: {
         }}
         style={{ background: theme.cardAlt, borderColor: theme.border, cornerRadius: 14 }}
       >
-        <NitroAnsweredQuestionEntries entries={mappedEntries} />
+        <NitroAnsweredQuestionEntries threadRef={threadRef} entries={mappedEntries} />
         {sheetTarget !== null ? (
           <View layout={{ gap: 8 }}>
             <View layout={{ height: 1 }} style={{ background: theme.borderSubtle }} />
@@ -1773,8 +1777,8 @@ function useOpenAgentThread() {
   };
 }
 
-/** apps/mobile's ThreadReadWorkLogLink: the arrow on a thread-read row that opens the thread read. */
-function ThreadReadLink(props: { readonly target: ScopedThreadRef }) {
+/** apps/mobile's ThreadWorkLogLink: the arrow on a work row that opens the thread it is about. */
+function WorkRowThreadLink(props: { readonly target: ScopedThreadRef }) {
   const theme = useTheme();
   const m = useMessages();
   const { threadRef } = useActions();
@@ -1818,13 +1822,16 @@ const WorkRow = memo(function WorkRow(props: {
       ? environmentThreadDetails.reasoningTextAtom(threadRef, item.id)
       : noStreamingText,
   );
-  // apps/mobile's thread-read row: named after the thread it read, with an arrow that opens it.
-  const readTarget = threadReadTarget(item, threadRef.environmentId);
+  // apps/mobile's row about a thread: an arrow opens it, and a row that read it takes its name.
+  const threadTarget = workRowThreadTarget(item, threadRef.environmentId);
   const readShellTitle = useAtomValue(
-    readTarget === null ? noThread : environmentThreadShells.quietThreadShellAtom(readTarget.ref),
+    threadTarget === null
+      ? noThread
+      : environmentThreadShells.quietThreadShellAtom(threadTarget.ref),
     selectThreadTitle,
   );
-  const readTitle = readShellTitle || readTarget?.title;
+  const readTitle = threadTarget?.namesRow ? readShellTitle || threadTarget.title : null;
+  const showThreadLink = threadTarget !== null && (!threadTarget.namesRow || Boolean(readTitle));
   const mcpSignIn = useMcpSignIn(threadRef.environmentId, item);
   const sourceIcon = row.workEntry.toolIcon ?? row.workEntry.toolSource?.icon;
   // The icon T3 found for the row's MCP server, when the provider sent none.
@@ -1912,7 +1919,7 @@ const WorkRow = memo(function WorkRow(props: {
           },
         );
       }}
-      layout={readTarget !== null && readTitle ? WORK_READ_ROW : WORK_TOGGLE_ROW}
+      layout={showThreadLink ? WORK_READ_ROW : WORK_TOGGLE_ROW}
     >
       {row.live && !expanded ? (
         <ShimmerWorkContent
@@ -2010,11 +2017,11 @@ const WorkRow = memo(function WorkRow(props: {
   );
   return (
     <View>
-      {readTarget !== null && readTitle ? (
+      {showThreadLink ? (
         // Beside the row, not inside it: a tap on the arrow must not also expand the row.
         <View layout={WORK_READ_OUTER}>
           {header}
-          <ThreadReadLink target={readTarget.ref} />
+          <WorkRowThreadLink target={threadTarget.ref} />
         </View>
       ) : (
         header
@@ -2361,6 +2368,8 @@ function TimelineEntryContent(props: { readonly row: TimelineRow }) {
       return <HtmlRenderEntry entry={entry} />;
     case "home-widget":
       return <HomeWidgetEntry widgetId={entry.widgetId} />;
+    case "workstream-close-suggestion":
+      return <WorkstreamCloseSuggestionEntry entry={entry} />;
     case "mcp-app":
       return <McpAppEntry entry={entry} />;
   }
@@ -2433,6 +2442,52 @@ function HtmlRenderEntry(props: {
 function HomeWidgetEntry(props: { readonly widgetId: string }) {
   const { threadRef } = useActions();
   return <HomeWidgetCard environmentId={threadRef.environmentId} widgetId={props.widgetId} />;
+}
+
+function WorkstreamCloseSuggestionEntry(props: {
+  readonly entry: Extract<ThreadFeedEntry, { type: "workstream-close-suggestion" }>;
+}) {
+  const m = useMessages();
+  const theme = useTheme();
+  const { threadRef } = useActions();
+  const { suggestion } = props.entry;
+  return (
+    <View layout={{ paddingLeft: 16, paddingRight: 16, paddingTop: 4, paddingBottom: 8 }}>
+      <View
+        layout={{ gap: 6, padding: 14, borderWidth: 1 }}
+        style={{ background: theme.cardAlt, borderColor: theme.border, cornerRadius: 16 }}
+      >
+        <Pressable
+          onPress={() =>
+            openUrl(
+              buildWorkstreamShareUrl({
+                workstreamId: suggestion.workstreamId,
+                origin: DOCKYARD_ORIGIN,
+              }),
+            )
+          }
+          layout={{ flexDirection: "row", alignItems: "center", gap: 4 }}
+        >
+          <View layout={{ flexShrink: 1 }}>
+            <Text fontSize={14} fontWeight="medium" color={theme.foreground}>
+              {m(msg("Close workstream {title}?"), { title: suggestion.title })}
+            </Text>
+          </View>
+          <Icon name="arrow.up.right" size={12} color={theme.iconSubtle} />
+        </Pressable>
+        {suggestion.summary ? (
+          <MessageMarkdown threadRef={threadRef} text={suggestion.summary} />
+        ) : null}
+        <Text fontSize={12} color={theme.secondary}>
+          {m(
+            msg(
+              "Open Dockyard 7 on desktop or web to close this workstream and settle its threads.",
+            ),
+          )}
+        </Text>
+      </View>
+    </View>
+  );
 }
 
 function McpAppEntry(props: { readonly entry: Extract<ThreadFeedEntry, { type: "mcp-app" }> }) {

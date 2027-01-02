@@ -12,7 +12,11 @@ import {
   cloudReviewsStorage,
 } from "@t3tools/client-runtime/cloud-reviews-cache";
 import { isOwnSharedThread } from "@t3tools/client-runtime/shared-threads";
-import { isClosedWorkstreamStatus } from "@t3tools/client-runtime/workstreams";
+import {
+  isClosedWorkstreamStatus,
+  resolveWorkstreamCoordinatorAvatarSeed,
+} from "@t3tools/client-runtime/workstreams";
+import { resolvePersistentAgentAvatarTint } from "@t3tools/shared/persistentAgentAvatar";
 import type {
   CloudMemory,
   CloudMemoryCreateInput,
@@ -161,6 +165,19 @@ let cachedKnownWorkstreamIds: ReadonlySet<string> = EMPTY_KNOWN_WORKSTREAM_IDS;
 let cachedWorkstreamTitlesList: ReadonlyArray<WorkstreamSummary> | null = null;
 let cachedWorkstreamTitlesMergedSize = -1;
 let cachedWorkstreamTitles: ReadonlyMap<string, string> = EMPTY_WORKSTREAM_TITLES;
+let cachedWorkstreamHighlightEpoch = -1;
+let cachedWorkstreamHighlightList: ReadonlyArray<WorkstreamSummary> | null = null;
+let cachedWorkstreamHighlightDetails: ReadonlyMap<string, WorkstreamDetailState> | null = null;
+let cachedWorkstreamHighlightByWorkstream: ReadonlyMap<string, ReadonlySet<string>> | null = null;
+let cachedWorkstreamHighlightAuthoritative: boolean | null = null;
+let cachedWorkstreamHighlightAccess: ReadonlyMap<string, ThreadAccessSummary | null> | null = null;
+let cachedWorkstreamHighlightPendingDrafts: ReadonlyMap<
+  string,
+  { readonly id: string; readonly title: string }
+> | null = null;
+let cachedWorkstreamHighlightMergedSize = -1;
+const cachedWorkstreamHighlightsByWorkstreamId = new Map<string, ActiveWorkstreamHighlight>();
+const previousWorkstreamHighlightsByWorkstreamId = new Map<string, ActiveWorkstreamHighlight>();
 let rawPeers: ReadonlyArray<OrgPresencePeer> = EMPTY_PEERS;
 let onlineOrgPeersSnapshot: ReadonlyArray<OrgPresencePeer> = EMPTY_PEERS;
 let peersByWorkstreamId = new Map<string, ReadonlyArray<OrgPresencePeer>>();
@@ -209,6 +226,7 @@ let typingClearTimer: ReturnType<typeof setTimeout> | null = null;
 const listeners = new Set<() => void>();
 const machineStatusListeners = new Set<() => void>();
 const machineOnlineListeners = new Set<(environmentId: string) => void>();
+const machineDirectoryListeners = new Set<(change: OwnOrgMachineDirectoryChange) => void>();
 const mentionCreatedListeners = new Set<(mention: OrgMentionNotification) => void>();
 const accessRequestCreatedListeners = new Set<(request: OrgThreadAccessRequest) => void>();
 const promptSuggestionCreatedListeners = new Set<(suggestion: OrgThreadPromptSuggestion) => void>();
@@ -305,11 +323,26 @@ function commitMachineStatuses(next: ReadonlyMap<string, OrgMachineStatus>): boo
     ownMachineOnlineByEnvironmentId = nextOwn;
   }
   notifyMachineStatusListeners();
+  const added: string[] = [];
+  const removed: string[] = [];
   for (const [environmentId, online] of nextOwn) {
-    if (online && previousOwn.get(environmentId) === false) {
+    if (!previousOwn.has(environmentId)) {
+      added.push(environmentId);
+    } else if (online && previousOwn.get(environmentId) === false) {
       for (const cb of machineOnlineListeners) {
         cb(environmentId);
       }
+    }
+  }
+  for (const environmentId of previousOwn.keys()) {
+    if (!nextOwn.has(environmentId)) {
+      removed.push(environmentId);
+    }
+  }
+  if (added.length > 0 || removed.length > 0) {
+    const change: OwnOrgMachineDirectoryChange = { added, removed };
+    for (const cb of machineDirectoryListeners) {
+      cb(change);
     }
   }
   return true;
@@ -750,6 +783,10 @@ function clearCachedData(): void {
     storage: activeUserId ? cloudReviewsStorage(activeUserId) : undefined,
   });
   mergedInto.clear();
+  cachedWorkstreamHighlightsByWorkstreamId.clear();
+  previousWorkstreamHighlightsByWorkstreamId.clear();
+  cachedWorkstreamHighlightEpoch = -1;
+  cachedWorkstreamHighlightAuthoritative = null;
   rawPeers = EMPTY_PEERS;
   threadAccessById = new Map();
   workstreamThreadIdsByWorkstream = EMPTY_WORKSTREAM_THREAD_IDS_MAP;
@@ -1322,10 +1359,24 @@ export function getOwnOrgMachineOnlineSnapshot(): ReadonlyMap<string, boolean> {
   return ownMachineOnlineByEnvironmentId;
 }
 
+export interface OwnOrgMachineDirectoryChange {
+  readonly added: ReadonlyArray<string>;
+  readonly removed: ReadonlyArray<string>;
+}
+
 export function onOrgMachineOnline(listener: (environmentId: string) => void): () => void {
   machineOnlineListeners.add(listener);
   return () => {
     machineOnlineListeners.delete(listener);
+  };
+}
+
+export function onOwnOrgMachineDirectoryChanged(
+  listener: (change: OwnOrgMachineDirectoryChange) => void,
+): () => void {
+  machineDirectoryListeners.add(listener);
+  return () => {
+    machineDirectoryListeners.delete(listener);
   };
 }
 
@@ -2476,12 +2527,32 @@ function applyWorkstreamThreadUpdated(workstreamId: string, thread: WorkstreamLi
 export function applyWorkstreamMerged(workstreamId: string, intoWorkstreamId: string): void {
   if (mergedInto.has(workstreamId)) return;
   mergedInto.set(workstreamId, intoWorkstreamId);
+  const canonicalTargetId = resolveCanonicalWorkstreamId(intoWorkstreamId);
+  const targetTitle =
+    getWorkstreamByIdSnapshot(canonicalTargetId)?.title.trim() || canonicalTargetId;
+  let draftsChanged = false;
+  let nextDrafts: Map<string, { readonly id: string; readonly title: string }> | null = null;
+  for (const [draftThreadId, draftWorkstream] of pendingDraftWorkstreamByThreadId) {
+    if (resolveCanonicalWorkstreamId(draftWorkstream.id) !== canonicalTargetId) continue;
+    if (draftWorkstream.id === canonicalTargetId && draftWorkstream.title === targetTitle) {
+      continue;
+    }
+    if (!nextDrafts) {
+      nextDrafts = new Map(pendingDraftWorkstreamByThreadId);
+    }
+    nextDrafts.set(draftThreadId, { id: canonicalTargetId, title: targetTitle });
+    draftsChanged = true;
+  }
+  if (draftsChanged && nextDrafts) {
+    pendingDraftWorkstreamByThreadId = nextDrafts;
+    persistPendingDraftMultiplayer();
+  }
   applyWorkstreamDeleted(workstreamId);
   // Tasks and mentions of the merged workstream now belong to the other one.
   void loadOrgTasks({ force: true });
   void loadMentions({ force: true });
-  if (workstreamCache.details.has(intoWorkstreamId)) {
-    void loadWorkstreamDetail(intoWorkstreamId, { force: true });
+  if (workstreamCache.details.has(canonicalTargetId)) {
+    void loadWorkstreamDetail(canonicalTargetId, { force: true });
   }
 }
 
@@ -2823,6 +2894,233 @@ export function useThreadAccess(threadId: string): ThreadAccessSummary | null | 
     subscribeMultiplayerLiveStore,
     () => getThreadAccessSnapshot(threadId),
     () => undefined,
+  );
+}
+
+export interface ActiveWorkstreamHighlight {
+  readonly workstreamId: string;
+  readonly tint: string;
+  readonly threadIds: ReadonlySet<string>;
+}
+
+function resolveCanonicalWorkstreamId(workstreamId: string): string {
+  let current = workstreamId;
+  for (let hops = 0; hops < 16; hops += 1) {
+    const next = mergedInto.get(current);
+    if (!next || next === current) break;
+    current = next;
+  }
+  return current;
+}
+
+function isThreadInAuthoritativeWorkstream(threadId: string, workstreamId: string): boolean {
+  const canonicalId = resolveCanonicalWorkstreamId(workstreamId);
+  const ws = getWorkstreamByIdSnapshot(canonicalId);
+  if (ws?.coordinator?.threadId === threadId && ws.coordinator.leaseState !== "released") {
+    return true;
+  }
+  const direct = workstreamThreadIdsByWorkstream.get(canonicalId);
+  if (direct?.has(threadId)) return true;
+  if (mergedInto.size > 0) {
+    for (const [candidateId, ids] of workstreamThreadIdsByWorkstream) {
+      if (resolveCanonicalWorkstreamId(candidateId) === canonicalId && ids.has(threadId)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function resolveThreadPrimaryWorkstreamId(threadId: string): string | null {
+  const access = getThreadAccessSnapshot(threadId);
+  if (access?.myRole === "none") return null;
+  const pending = getPendingDraftWorkstream(threadId);
+  if (pending) {
+    return resolveCanonicalWorkstreamId(pending.id);
+  }
+  if (workstreamThreadIdsAuthoritative) {
+    if (access?.linkedWorkstreams?.length) {
+      for (const linked of access.linkedWorkstreams) {
+        const canonicalId = resolveCanonicalWorkstreamId(linked.id);
+        if (isThreadInAuthoritativeWorkstream(threadId, canonicalId)) {
+          return canonicalId;
+        }
+      }
+    }
+    for (const ws of workstreamCache.list) {
+      if (ws.coordinator?.threadId === threadId && ws.coordinator.leaseState !== "released") {
+        return resolveCanonicalWorkstreamId(ws.id);
+      }
+    }
+    for (const [candidateId, ids] of workstreamThreadIdsByWorkstream) {
+      if (ids.has(threadId)) {
+        return resolveCanonicalWorkstreamId(candidateId);
+      }
+    }
+    return null;
+  }
+
+  let rawId: string | null = null;
+  if (access?.linkedWorkstreams?.length) {
+    rawId = access.linkedWorkstreams[0]!.id;
+  } else {
+    const cached = workstreamCache.forThread(threadId);
+    if (cached && cached.length > 0) {
+      rawId = cached[0]!.id;
+    } else {
+      for (const [candidateId, ids] of workstreamThreadIdsByWorkstream) {
+        if (ids.has(threadId)) {
+          rawId = candidateId;
+          break;
+        }
+      }
+    }
+  }
+  if (!rawId) return null;
+  return resolveCanonicalWorkstreamId(rawId);
+}
+
+function syncWorkstreamHighlightCacheEpoch(): void {
+  const list = workstreamCache.list;
+  const details = workstreamCache.detailsSnapshot;
+  if (
+    cachedWorkstreamHighlightEpoch === storeEpoch &&
+    cachedWorkstreamHighlightList === list &&
+    cachedWorkstreamHighlightDetails === details &&
+    cachedWorkstreamHighlightByWorkstream === workstreamThreadIdsByWorkstream &&
+    cachedWorkstreamHighlightAuthoritative === workstreamThreadIdsAuthoritative &&
+    cachedWorkstreamHighlightAccess === threadAccessById &&
+    cachedWorkstreamHighlightPendingDrafts === pendingDraftWorkstreamByThreadId &&
+    cachedWorkstreamHighlightMergedSize === mergedInto.size
+  ) {
+    return;
+  }
+  cachedWorkstreamHighlightEpoch = storeEpoch;
+  cachedWorkstreamHighlightList = list;
+  cachedWorkstreamHighlightDetails = details;
+  cachedWorkstreamHighlightByWorkstream = workstreamThreadIdsByWorkstream;
+  cachedWorkstreamHighlightAuthoritative = workstreamThreadIdsAuthoritative;
+  cachedWorkstreamHighlightAccess = threadAccessById;
+  cachedWorkstreamHighlightPendingDrafts = pendingDraftWorkstreamByThreadId;
+  cachedWorkstreamHighlightMergedSize = mergedInto.size;
+  cachedWorkstreamHighlightsByWorkstreamId.clear();
+
+  if (previousWorkstreamHighlightsByWorkstreamId.size > 0) {
+    const liveIds = new Set<string>();
+    for (const ws of list) liveIds.add(resolveCanonicalWorkstreamId(ws.id));
+    for (const wsId of workstreamThreadIdsByWorkstream.keys()) {
+      liveIds.add(resolveCanonicalWorkstreamId(wsId));
+    }
+    for (const draft of pendingDraftWorkstreamByThreadId.values()) {
+      liveIds.add(resolveCanonicalWorkstreamId(draft.id));
+    }
+    for (const cachedId of previousWorkstreamHighlightsByWorkstreamId.keys()) {
+      if (!liveIds.has(cachedId)) {
+        previousWorkstreamHighlightsByWorkstreamId.delete(cachedId);
+      }
+    }
+  }
+}
+
+export function getThreadWorkstreamHighlightSnapshot(
+  threadId: string | null,
+): ActiveWorkstreamHighlight | null {
+  if (!threadId) return null;
+  syncWorkstreamHighlightCacheEpoch();
+
+  const workstreamId = resolveThreadPrimaryWorkstreamId(threadId);
+  if (!workstreamId) return null;
+
+  const existing = cachedWorkstreamHighlightsByWorkstreamId.get(workstreamId);
+  if (existing !== undefined) return existing;
+
+  const workstream = getWorkstreamByIdSnapshot(workstreamId);
+  const tint = resolvePersistentAgentAvatarTint(
+    resolveWorkstreamCoordinatorAvatarSeed(workstream ?? { id: workstreamId }),
+  );
+  const threadIds = new Set<string>();
+
+  const coordinator = workstream?.coordinator ?? null;
+  if (coordinator?.threadId && coordinator.leaseState !== "released") {
+    threadIds.add(coordinator.threadId);
+  }
+  for (const [draftThreadId, draftWorkstream] of pendingDraftWorkstreamByThreadId) {
+    if (resolveCanonicalWorkstreamId(draftWorkstream.id) === workstreamId) {
+      threadIds.add(draftThreadId);
+    }
+  }
+  const snapshotThreadIds = workstreamThreadIdsByWorkstream.get(workstreamId);
+  if (snapshotThreadIds) {
+    for (const id of snapshotThreadIds) {
+      threadIds.add(id);
+    }
+  }
+  if (mergedInto.size > 0) {
+    for (const [candidateId, ids] of workstreamThreadIdsByWorkstream) {
+      if (
+        candidateId !== workstreamId &&
+        resolveCanonicalWorkstreamId(candidateId) === workstreamId
+      ) {
+        for (const id of ids) {
+          threadIds.add(id);
+        }
+      }
+    }
+  }
+  if (!workstreamThreadIdsAuthoritative) {
+    const detail = getWorkstreamDetailSnapshot(workstreamId).detail;
+    if (detail) {
+      for (const linked of detail.threads) {
+        if (linked.myRole !== "none") {
+          threadIds.add(linked.threadId);
+        }
+      }
+      if (detail.coordinatorThread && detail.coordinatorThread.myRole !== "none") {
+        threadIds.add(detail.coordinatorThread.threadId);
+      }
+    }
+    for (const access of threadAccessById.values()) {
+      if (
+        access &&
+        access.myRole !== "none" &&
+        access.linkedWorkstreams?.some(
+          (linked) => resolveCanonicalWorkstreamId(linked.id) === workstreamId,
+        )
+      ) {
+        threadIds.add(access.threadId);
+      }
+    }
+  }
+  for (const id of threadIds) {
+    if (getThreadAccessSnapshot(id)?.myRole === "none") {
+      threadIds.delete(id);
+    }
+  }
+
+  const previous = previousWorkstreamHighlightsByWorkstreamId.get(workstreamId);
+  if (
+    previous !== undefined &&
+    previous.tint === tint &&
+    previous.threadIds.size === threadIds.size &&
+    [...threadIds].every((id) => previous.threadIds.has(id))
+  ) {
+    cachedWorkstreamHighlightsByWorkstreamId.set(workstreamId, previous);
+    return previous;
+  }
+
+  const next: ActiveWorkstreamHighlight = { workstreamId, tint, threadIds };
+  cachedWorkstreamHighlightsByWorkstreamId.set(workstreamId, next);
+  previousWorkstreamHighlightsByWorkstreamId.set(workstreamId, next);
+  return next;
+}
+
+export function useThreadWorkstreamHighlight(
+  threadId: string | null,
+): ActiveWorkstreamHighlight | null {
+  return useSyncExternalStore(
+    subscribeMultiplayerLiveStore,
+    () => getThreadWorkstreamHighlightSnapshot(threadId),
+    () => null,
   );
 }
 
@@ -3279,6 +3577,7 @@ export function resetMultiplayerLiveStoreForTests(): void {
   listeners.clear();
   machineStatusListeners.clear();
   machineOnlineListeners.clear();
+  machineDirectoryListeners.clear();
   mentionCreatedListeners.clear();
   accessRequestCreatedListeners.clear();
   promptSuggestionCreatedListeners.clear();

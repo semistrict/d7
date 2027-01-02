@@ -28,6 +28,7 @@ import { isSecureRequest, sealSessionCookie, type CloudSession } from "../lib/se
 import { handleDockyardMultiplayerRoutes } from "./dockyard-multiplayer-routes.ts";
 import { handleFlamingoRoutes } from "./flamingo-routes.ts";
 import { handleOrbRoutes } from "./orb-routes.ts";
+import { handleVoiceRoutes } from "./voice-routes.ts";
 
 const decodePatch = Schema.decodeOption(
   Schema.fromJsonString(
@@ -168,7 +169,9 @@ export async function handleDockyardRoutes(
     pathname === "/api/dockyard/memories" ||
     pathname.startsWith("/api/dockyard/memories/") ||
     pathname === "/api/dockyard/reviews" ||
-    pathname.startsWith("/api/dockyard/reviews/")
+    pathname.startsWith("/api/dockyard/reviews/") ||
+    pathname === "/api/dockyard/review-guides" ||
+    pathname.startsWith("/api/dockyard/review-guides/")
   ) {
     return handleDockyardMultiplayerRoutes(request, env, session);
   }
@@ -178,6 +181,9 @@ export async function handleDockyardRoutes(
 
   const orbRes = await handleOrbRoutes(request, env, session);
   if (orbRes) return orbRes;
+
+  const voiceRes = await handleVoiceRoutes(request, env, session);
+  if (voiceRes) return voiceRes;
 
   const secure = isSecureRequest(request);
   const hostInfo = parseRequestOrgHost(url, env);

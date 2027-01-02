@@ -5,7 +5,9 @@ import {
   excerptExpansionOldContents,
   excerptRows,
   fileDiffRows,
+  formatReviewGuideAgent,
   guideDiffFiles,
+  letterStopNotes,
   rowsToPatch,
 } from "./reviewGuideTour.js";
 
@@ -187,5 +189,55 @@ rename to new.ts
     expect([...after.keys()]).toEqual(["src/tray.ts", "new.ts", "old.ts"]);
     expect(after.get("old.ts")).toBe(after.get("new.ts"));
     expect(after.get("src/tray.ts")).toBe(before.get("src/tray.ts"));
+  });
+});
+
+describe("letterStopNotes", () => {
+  it("attaches a note with a side only to matching-side excerpts", () => {
+    const { byExcerpt } = letterStopNotes({
+      title: "Dual side",
+      summary: "",
+      attention: null,
+      excerpts: [
+        { path: "src/a.ts", side: "old", start: 1, end: 5, caption: "" },
+        { path: "src/a.ts", side: "new", start: 1, end: 5, caption: "" },
+      ],
+      files: [],
+      notes: [
+        { path: "src/a.ts", side: "new", line: 2, title: "New only", body: "" },
+        { path: "src/a.ts", side: "old", line: 2, title: "Old only", body: "" },
+      ],
+      questions: [],
+    });
+    expect(byExcerpt).toEqual([
+      [{ line: 2, markers: [{ marker: "B", title: "Old only" }] }],
+      [{ line: 2, markers: [{ marker: "A", title: "New only" }] }],
+    ]);
+  });
+});
+
+describe("formatReviewGuideAgent", () => {
+  it("formats provider, model label, and effort without duplicating the provider name", () => {
+    expect(
+      formatReviewGuideAgent({
+        modelSelection: { instanceId: "claudeAgent" as never, model: "claude-opus-5-6" },
+        agent: {
+          provider: "claudeAgent",
+          providerLabel: "Claude",
+          model: "claude-opus-5-6",
+          modelLabel: "Claude Opus 5.6",
+          options: { effort: "high" },
+        },
+      }),
+    ).toBe("Claude Opus 5.6 (high)");
+    expect(
+      formatReviewGuideAgent({
+        modelSelection: {
+          instanceId: "codex" as never,
+          model: "gpt-6.3-astra",
+          options: [{ id: "reasoningEffort", value: "medium" }],
+        },
+      }),
+    ).toBe("Codex · gpt-6.3-astra (medium)");
   });
 });

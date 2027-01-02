@@ -1,5 +1,6 @@
 import { getFiletypeFromFileName } from "@pierre/diffs/utils/getFiletypeFromFileName";
 import { msg, T, useGT, useMessages } from "gt-react";
+import { RichText } from "../RichText";
 import type { MessageResolver } from "~/i18n/messages";
 import { useNativeFileDrag } from "../../useNativeFileDrag";
 import { resolvePathLinkTarget } from "@t3tools/shared/fileLinks";
@@ -120,11 +121,7 @@ function TextQuoteCard(props: {
           {props.children}
         </PopoverPopup>
       </Popover>
-      {comment ? (
-        <span className="mt-1.5 block whitespace-pre-wrap" dir={textDirection(comment)}>
-          {comment}
-        </span>
-      ) : null}
+      {comment ? <RichText text={comment} className="mt-1.5 block" /> : null}
     </span>
   );
 }
@@ -310,12 +307,7 @@ function UserMessagePreviewAnnotationDetails(props: {
           {pageLabel}
         </div>
         {props.record.comment ? (
-          <div
-            className="mt-1 whitespace-pre-wrap wrap-break-word text-sm"
-            dir={textDirection(props.record.comment)}
-          >
-            {props.record.comment}
-          </div>
+          <RichText text={props.record.comment} className="mt-1 text-sm" />
         ) : null}
         <div className="mt-1 flex items-center gap-2 text-secondary-label text-3xs">
           {targetText ? (

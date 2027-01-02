@@ -338,6 +338,66 @@ export function isClosedWorkstreamStatus(status: string | null | undefined): boo
   return status === "completed" || status === "archived";
 }
 
+/** Terminal task statuses that do not block closing a workstream. */
+export function isWorkstreamTaskClosedStatus(status: string | null | undefined): boolean {
+  return status === "done";
+}
+
+/** Thread statuses that are already closed/settled and do not need to be settled on workstream close. */
+export function isWorkstreamThreadClosedStatus(status: string | null | undefined): boolean {
+  return (
+    status === "settled" || status === "archived" || status === "moved" || status === "deleted"
+  );
+}
+
+export interface WorkstreamCloseBlockerTask {
+  readonly id: string;
+  readonly title: string;
+  readonly status: string;
+  readonly filingState?: string | undefined;
+}
+
+export interface WorkstreamCloseBlockerThread {
+  readonly threadId: string;
+  readonly title: string;
+}
+
+export interface WorkstreamCloseSuggestion {
+  readonly workstreamId: string;
+  readonly title: string;
+  readonly summary?: string | undefined;
+  readonly completedTaskCount?: number | undefined;
+  readonly openThreadCount?: number | undefined;
+}
+
+export function buildWorkstreamCoordinatorResponsibilities(input: {
+  readonly workstreamId: string;
+  readonly autoStarted?: boolean | undefined;
+  readonly isPersistentAgent?: boolean | undefined;
+}): ReadonlyArray<string> {
+  const { workstreamId, autoStarted = false, isPersistentAgent = false } = input;
+  const workstream = `d7.workstreams.get(${JSON.stringify(workstreamId)})`;
+  const lines: string[] = [
+    autoStarted
+      ? `Call \`d7_transact\` right now and read \`items()\`, \`threads()\` and \`events()\` of \`${workstream}\` to inspect all tasks, checks, notes, pull requests, recent events, and linked threads.`
+      : `Call \`d7_transact\` right now and read \`items()\` and \`threads()\` of \`${workstream}\` to inspect all tasks, checks, notes, pull requests, and linked threads.`,
+    autoStarted
+      ? 'Act on the triggering event and maintain the task list: keep tasks accurate as scope evolves (add, update, reprioritize, or remove tasks that will not be done), close out completed tasks with `d7.tasks.get("wsi_…").complete()` once their linked threads or PRs finish, update check statuses, and settle finished threads you own so stale blockers do not linger.'
+      : 'Maintain the task list and close out completed work: keep tasks accurate as scope evolves (add, update, reprioritize, or remove tasks that will not be done), close out completed tasks with `d7.tasks.get("wsi_…").complete()` once their linked threads or PRs finish, update check statuses, and settle finished threads you own so stale blockers do not linger.',
+    "Keep the task list moving by starting threads for ready tasks: triage newly filed tasks, launch new threads (`t3_thread_launch`) for unblocked, unclaimed tasks within the goal, nudge stalled threads, follow up on failing checks, and surface real blockers that need a human decision concisely. By default, keep at least one thread running whenever there are outstanding tasks that can start (respecting task blockers/dependencies and schedules).",
+  ];
+  if (!isPersistentAgent) {
+    lines.push(
+      "Suggest closing the workstream when it is done: once the goal is complete, every task is completed (or removed if won't do), and no other threads are working, call `suggestClose` on the workstream so the user can close it and settle all its threads in one click (do not close it directly with `update` unless the user asks).",
+    );
+  }
+  lines.push(
+    'Persist durable domain knowledge, architecture maps, runbooks, and decisions in workstream notes (`addItem({ kind: "note", … })` on the workstream, `update` on the note). The next coordinator picks up from this thread, so say in your replies when your focus, plan, or open questions change.',
+    "Your workstream watch is already active. After acting on the current state, end your turn without polling and wait for the next workstream wake. On wakes where nothing actionable changed, finish briefly without noise.",
+  );
+  return lines.map((line, index) => `${index + 1}. ${line}`);
+}
+
 export function isWorkstreamTaskPriority(value: unknown): value is WorkstreamTaskPriority {
   return value === "urgent" || value === "high" || value === "medium" || value === "low";
 }
@@ -532,9 +592,19 @@ export function parseWorkstreamWatchHoldSummary(
 
 export function workstreamSelection(hold: ThreadHold) {
   const watch = parseWorkstreamWatchHoldId(hold.id);
-  return watch && !hold.launchOnly
-    ? [{ source: "workstream" as const, workstreamId: watch.workstreamId, summary: hold.summary }]
-    : [];
+  if (!watch) return [];
+  return [
+    {
+      source: "workstream" as const,
+      workstreamId: watch.workstreamId,
+      summary: hold.summary,
+      ...(hold.launchOnly && {
+        launchOnly: true,
+        threadIds: hold.threads?.map(({ threadId }) => threadId),
+        stop: "Use workstream.unwatch({ threadIds }) in d7_transact.",
+      }),
+    },
+  ];
 }
 
 export function buildWorkstreamWatchHold(input: {
@@ -565,6 +635,7 @@ export type WorkstreamEventType =
   | "workstream.coordinator_assigned"
   | "workstream.coordinator_cleared"
   | "workstream.coordinator_lease_released"
+  // No longer recorded; older workstreams still list them.
   | "workstream.coordinator_checkpoint_updated"
   | "task.created"
   | "task.updated"
@@ -812,31 +883,17 @@ export function formatWorkstreamCoordinatorDescription(
 
 export type WorkstreamCoordinatorLeaseState = "active" | "offline_grace" | "released";
 
-/** Structured running-state checkpoint persisted by a coordinator for seamless takeover. */
-export interface WorkstreamCoordinatorCheckpoint {
-  readonly summary: string;
-  readonly currentFocus: string | null;
-  readonly nextSteps: ReadonlyArray<string>;
-  readonly openQuestions: ReadonlyArray<string>;
-  readonly updatedAt: number;
-  readonly updatedByThreadId: string | null;
-}
-
-export interface WorkstreamCoordinatorHandoffMessage {
-  readonly role: "user" | "assistant";
-  readonly text: string;
-  readonly createdAt: string | null;
-}
-
-/** Hybrid handoff snapshot delivered to a newly started or taking-over coordinator. */
+/** What a newly started or taking-over coordinator is told about the one before it. */
 export interface WorkstreamCoordinatorHandoff {
   readonly previousThreadId: string | null;
+  /** Where that thread is, when the new coordinator's owner may read it. Older clouds omit it. */
+  readonly previousEnvironmentId?: string | null;
   readonly previousOwnerDisplayName: string | null;
   readonly previousStatus: WorkstreamThreadStatus | null;
   readonly disconnectedMidTurn: boolean;
-  readonly checkpoint: WorkstreamCoordinatorCheckpoint | null;
   readonly recap: ThreadRecap | null;
-  readonly recentMessages: ReadonlyArray<WorkstreamCoordinatorHandoffMessage>;
+  /** Always empty: clients that showed these messages still read its length. */
+  readonly recentMessages: readonly [];
   readonly unreadEvents: ReadonlyArray<WorkstreamEventRecord>;
   readonly lastAckedEventSeq: number;
   readonly latestEventSeq: number;
@@ -858,7 +915,6 @@ export interface WorkstreamCoordinator {
   readonly lastAckedEventSeq?: number;
   readonly unreadEventCount?: number;
   readonly previousOwnerDisplayName?: string | null;
-  readonly checkpoint?: WorkstreamCoordinatorCheckpoint | null;
 }
 
 /** How a thread is shared within its Dockyard 7 organization. */
@@ -1048,6 +1104,71 @@ export type WorkstreamThreadStatus =
   | "moved"
   | "deleted";
 
+/**
+ * A status said more precisely, for one badge. Each of these belongs to one or more statuses, which
+ * `threadOverviewOf` in `@t3tools/shared/workstreamThreadOverview` checks.
+ */
+export type WorkstreamThreadState =
+  | WorkstreamThreadStatus
+  /** Its turn ended, and background work will start the next. */
+  | "waiting"
+  | "usage-limit"
+  | "question"
+  | "approval"
+  /** Background work goes on only once a person acts elsewhere, such as at a sign-in link. */
+  | "needs-action"
+  | "plan-ready"
+  | "stopped"
+  /** At rest, and its recap asks something, names what blocks it, or says what is left. */
+  | "asks"
+  | "blocked"
+  | "paused";
+
+export interface WorkstreamThreadTodo {
+  readonly done: number;
+  readonly total: number;
+  /** The first ones of a long list, or none for a thread nobody works in anymore. */
+  readonly steps: ReadonlyArray<{
+    readonly text: string;
+    readonly status: "pending" | "running" | "completed";
+  }>;
+}
+
+/** What the last uploads of a thread say about it. Every text is an excerpt. */
+export interface WorkstreamThreadFacts {
+  readonly state: WorkstreamThreadState;
+  /** When it got into this state. */
+  readonly since: number | null;
+  /** What it asks of its user, in `question` or `approval`. */
+  readonly request: { readonly text: string; readonly options: ReadonlyArray<string> } | null;
+  readonly waitingOn: ReadonlyArray<{
+    readonly kind: "pull-request" | "subagent" | "command" | "other";
+    readonly text: string;
+    readonly needsUser: boolean;
+  }>;
+  readonly limit: { readonly resetsAt: number; readonly resumes: boolean } | null;
+  readonly error: string | null;
+  readonly todo: WorkstreamThreadTodo | null;
+  /** The last finished message of its agent, as Markdown. */
+  readonly lastMessage: { readonly text: string; readonly at: number } | null;
+  /** The last message a person wrote to it. */
+  readonly asked: { readonly text: string; readonly at: number } | null;
+  /** What its last turn with changes did to the files. */
+  readonly changes: {
+    readonly files: number;
+    readonly additions: number;
+    readonly deletions: number;
+  } | null;
+  readonly model: string | null;
+  readonly subagents: number;
+}
+
+/** The cloud prepares this for every linked thread, so that clients only show it. */
+export interface WorkstreamThreadOverview extends WorkstreamThreadFacts {
+  /** The one line that matters most now, or null when nothing is known beyond the state. */
+  readonly headline: string | null;
+}
+
 /** The latest news a machine sent of a thread, shown only to people who may open the thread. */
 export interface WorkstreamThreadReport {
   readonly status: WorkstreamThreadStatus;
@@ -1055,4 +1176,6 @@ export interface WorkstreamThreadReport {
   readonly finishedAt: number | null;
   readonly pullRequests: ReadonlyArray<ReportedPullRequest>;
   readonly recap: ThreadRecap | null;
+  /** Left out for agents, and absent from reports stored before it existed. */
+  readonly overview?: WorkstreamThreadOverview | null;
 }

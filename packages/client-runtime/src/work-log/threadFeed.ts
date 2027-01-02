@@ -102,12 +102,14 @@ import { formatWholeSecondsDuration } from "@t3tools/shared/orchestrationTimingC
 import { truncate } from "@t3tools/shared/String";
 import type { HtmlRenderReference } from "@t3tools/shared/htmlRender";
 import type { McpAppReference } from "@t3tools/shared/mcpApp";
+import type { WorkstreamCloseSuggestion } from "@t3tools/contracts/workstreams";
 import {
   compactDynamicToolOutput,
   homeWidgetIdFromToolItem,
   htmlRenderFromToolItem,
   sentMessageFromToolItem,
   mcpAppFromToolItem,
+  workstreamCloseSuggestionFromToolItem,
 } from "@t3tools/shared/toolOutput";
 import * as DateTime from "effect/DateTime";
 import { mSource, msg, plural, part, type M, type Msg } from "gt-i18n";
@@ -228,6 +230,13 @@ type RawThreadFeedEntry = (
       readonly widgetId: string;
     }
   | {
+      readonly type: "workstream-close-suggestion";
+      readonly id: string;
+      readonly createdAt: string;
+      readonly runId: RunId | null;
+      readonly suggestion: WorkstreamCloseSuggestion;
+    }
+  | {
       readonly type: "sent-message";
       readonly id: string;
       readonly createdAt: string;
@@ -270,7 +279,15 @@ export interface ThreadFeedStreamingTextSource {
 type ThreadFeedEntryContent =
   | Extract<
       RawThreadFeedEntry,
-      { type: "message" | "html-render" | "home-widget" | "sent-message" | "mcp-app" }
+      {
+        type:
+          | "message"
+          | "html-render"
+          | "home-widget"
+          | "workstream-close-suggestion"
+          | "sent-message"
+          | "mcp-app";
+      }
     >
   | {
       readonly type: "activity-group";
@@ -1577,6 +1594,7 @@ function feedEntryFoldRunId(entry: ThreadFeedEntry, runlessKey: RunId | null): R
   return entry.type === "activity-group" ||
     entry.type === "html-render" ||
     entry.type === "home-widget" ||
+    entry.type === "workstream-close-suggestion" ||
     entry.type === "sent-message" ||
     entry.type === "mcp-app"
     ? (entry.runId ?? runlessKey)
@@ -2124,6 +2142,7 @@ function staysOutOfFold(entry: ThreadFeedEntry): boolean {
   return (
     entry.type === "html-render" ||
     entry.type === "home-widget" ||
+    entry.type === "workstream-close-suggestion" ||
     entry.type === "sent-message" ||
     entry.type === "mcp-app" ||
     (entry.type === "activity-group" &&
@@ -3819,6 +3838,24 @@ export function buildThreadFeed(
         createdAt,
         runId: item.runId,
         widgetId: homeWidgetId,
+      };
+      projectedEntriesCache.set(row, { attemptId, locale, entries: [entry] });
+      entries.push(entry);
+      entryRows.push(index);
+      continue;
+    }
+    const workstreamCloseSuggestion =
+      item.type === "dynamic_tool" && item.status === "completed"
+        ? workstreamCloseSuggestionFromToolItem(item)
+        : undefined;
+    if (workstreamCloseSuggestion !== undefined) {
+      const entry: RawThreadFeedEntry = {
+        type: "workstream-close-suggestion",
+        id: `workstream-close-suggestion:${row.visibility}:${row.sourceThreadId}:${row.sourceItemId}`,
+        historyEndOrdinal: item.ordinal,
+        createdAt,
+        runId: item.runId,
+        suggestion: workstreamCloseSuggestion,
       };
       projectedEntriesCache.set(row, { attemptId, locale, entries: [entry] });
       entries.push(entry);

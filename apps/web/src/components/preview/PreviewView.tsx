@@ -699,6 +699,7 @@ export function PreviewView({
           onClick: attachToChat,
         },
         data: {
+          literalDescription: true,
           threadRef: captureThreadRef,
           additionalActions: [
             {

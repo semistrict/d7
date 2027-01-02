@@ -1,18 +1,11 @@
-import {
-  EnvironmentId,
-  EventId,
-  MessageId,
-  RunId,
-  TurnItemId,
-} from "@t3tools/contracts/baseSchemas";
+import { EventId, MessageId, RunId, TurnItemId } from "@t3tools/contracts/baseSchemas";
 import type {
   OrchestrationV2ConversationMessage,
   OrchestrationV2ThreadHistoryPage,
   OrchestrationV2ThreadStreamItem,
   OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
-import type { PeerLinkClientPairingResult } from "@t3tools/contracts/peerLink";
-import { describe, expect, it } from "@effect/vitest";
+import { expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -23,7 +16,6 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
 import {
-  connectLinkedEnvironment,
   followLinkedThread,
   LINKED_THREAD_RETRY_MS,
   type LinkedThreadView,
@@ -319,79 +311,3 @@ it.effect(
       );
     }).pipe(Effect.scoped),
 );
-
-describe("connectLinkedEnvironment", () => {
-  const lan = "http://192.168.1.20:3773";
-  const tailnet = "https://vm.tail.ts.net";
-  const target = {
-    environmentId: EnvironmentId.make("environment-vm"),
-    label: "VM",
-    urls: [lan, tailnet],
-  };
-  const credential: PeerLinkClientPairingResult = {
-    type: "credential",
-    ...target,
-    credential: "ONE-TIME",
-    expiresAt: DateTime.makeUnsafe(0),
-  };
-  const unsupported: PeerLinkClientPairingResult = {
-    type: "unsupported",
-    reason: "link_access",
-    ...target,
-  };
-  const connect = (
-    pairing: PeerLinkClientPairingResult | null,
-    reachable: ReadonlyArray<string> | ((host: string) => Promise<boolean>),
-    paired = true,
-  ) => {
-    const pairs: Array<{ host: string; pairingCode: string }> = [];
-    return connectLinkedEnvironment({
-      label: "vm (saved name)",
-      requestPairing: async () => pairing,
-      reaches:
-        typeof reachable === "function" ? reachable : async (host) => reachable.includes(host),
-      pair: async (input) => {
-        pairs.push(input);
-        return paired;
-      },
-    }).then((outcome) => ({ outcome, pairs }));
-  };
-
-  it("redeems the pairing at the first address this device reaches", async () => {
-    expect(await connect(credential, [tailnet])).toEqual({
-      outcome: { type: "connected" },
-      pairs: [{ host: tailnet, pairingCode: "ONE-TIME" }],
-    });
-    expect((await connect(credential, [tailnet, lan])).pairs[0]?.host).toBe(lan);
-  });
-
-  it("says the machine is out of reach, and spends nothing, when no address answers", async () => {
-    expect(await connect(credential, [])).toEqual({
-      outcome: { type: "unreachable", label: "VM" },
-      pairs: [],
-    });
-  });
-
-  it("leaves pairing to the user when the link cannot do it, with an address filled in", async () => {
-    const manual = (host: string | null) => ({
-      outcome: { type: "manual", label: "VM", host },
-      pairs: [],
-    });
-    expect(await connect(unsupported, [tailnet])).toEqual(manual(tailnet));
-    // An address the user can correct beats an empty field.
-    expect(await connect(unsupported, [])).toEqual(manual(lan));
-    expect(await connect({ ...unsupported, urls: [] }, [])).toEqual(manual(null));
-    // The linking environment never answered, so only the client's own name is known.
-    expect((await connect(null, [lan])).outcome).toEqual({
-      type: "manual",
-      label: "vm (saved name)",
-      host: null,
-    });
-    // The one-time pairing was refused where it was redeemed.
-    expect((await connect(credential, [lan], false)).outcome).toEqual({
-      type: "manual",
-      label: "VM",
-      host: lan,
-    });
-  });
-});

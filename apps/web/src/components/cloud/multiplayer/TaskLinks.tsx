@@ -4,11 +4,11 @@ import {
   type TaskRelation,
   type WorkstreamTaskLink,
 } from "@t3tools/contracts/workstreams";
-import { Link } from "@tanstack/react-router";
 import { T, useGT } from "gt-react";
 import { CheckIcon, XIcon } from "lucide-react";
 import { useState } from "react";
 import { cn } from "~/lib/utils";
+import { WorkstreamItemLink } from "../../entityLinks/EntityLink";
 import { Button } from "../../ui/button";
 import {
   Dialog,
@@ -21,7 +21,7 @@ import {
 import { Input } from "../../ui/input";
 import type { WorkstreamItemRecord } from "./multiplayerApi";
 import { useWorkstreamItems } from "./multiplayerLiveStore";
-import { WorkstreamMarkdown } from "./WorkstreamMarkdown";
+import { RichText } from "../../RichText";
 
 function Relation({ relation }: { readonly relation: WorkstreamTaskLink["relation"] }) {
   switch (relation) {
@@ -65,17 +65,17 @@ export function TaskLinks({
           >
             <Relation relation={relation} />
           </span>
-          <Link
-            to="/workstreams/$workstreamId"
-            params={{ workstreamId }}
-            search={{ item: taskId }}
+          <WorkstreamItemLink
+            workstreamId={workstreamId}
+            itemId={taskId}
+            label={title}
             className={cn(
               "truncate text-primary hover:underline",
               done && "text-muted-foreground line-through",
             )}
           >
-            <WorkstreamMarkdown text={title} inline inert />
-          </Link>
+            <RichText text={title} inline inert />
+          </WorkstreamItemLink>
           {relation !== "mentioned_by" && relation !== "mentions" ? (
             <Button
               type="button"
@@ -138,7 +138,7 @@ export function TaskLinkDialog({
             <T>Link task</T>
           </DialogTitle>
           <DialogDescription>
-            <WorkstreamMarkdown text={item.title} inline inert />
+            <RichText text={item.title} inline inert />
           </DialogDescription>
         </DialogHeader>
         <DialogPanel>
@@ -187,7 +187,7 @@ export function TaskLinkDialog({
                             other.status === "done" && "line-through",
                           )}
                         >
-                          <WorkstreamMarkdown text={other.title} inline inert />
+                          <RichText text={other.title} inline inert />
                         </span>
                         <span className="block truncate text-xs font-normal text-muted-foreground">
                           {workstreamTitle}

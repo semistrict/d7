@@ -308,16 +308,12 @@ export const hiddenWithoutForge = (): boolean => {
   return scope?.forge !== false;
 };
 
-/** `McpSchema.EnabledWhen` for D7 workstream task tools, hidden while unlinked. */
-export const hiddenWhenDockyardUnlinked = (): boolean => {
+/** `McpSchema.EnabledWhen` for a thread's Flamingo tools, which act as the linked account. */
+export const hiddenWithoutDockyardThread = (): boolean => {
   const fiber = Fiber.getCurrent();
   const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
-  return scope?.dockyardLinked === true;
+  return hiddenFromOutsideClients() && scope?.dockyardLinked === true;
 };
-
-/** `McpSchema.EnabledWhen` for a thread's Flamingo tools, which act as the linked account. */
-export const hiddenWithoutDockyardThread = (): boolean =>
-  hiddenFromOutsideClients() && hiddenWhenDockyardUnlinked();
 
 export type McpCapabilityError<C extends McpCapability> = C extends "preview"
   ? PreviewAutomationUnavailableError

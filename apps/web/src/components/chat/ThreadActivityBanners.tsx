@@ -20,6 +20,7 @@ import {
 import { childThreadInputsTitle } from "@t3tools/client-runtime/state/threads";
 import { commandDisplayText } from "@t3tools/client-runtime/work-log/command-label";
 import {
+  classifyMcpEventWatchTask,
   watchedThreadDisplayTitle,
   watchedThreadIdFromTask,
   watchedThreadsFromTask,
@@ -41,10 +42,16 @@ import {
   TriangleAlertIcon,
 } from "lucide-react";
 import { Fragment } from "react";
+import { RichText } from "../RichText";
 import type { MessageResolver } from "~/i18n/messages";
 import { tickLiveDuration } from "~/lib/tickTextContent";
 import { isMacPlatform } from "~/lib/utils";
 import { BackgroundWorkDetailsPanel, BackgroundWorkDetailsTrigger } from "./BackgroundWorkDetails";
+import {
+  WatchedHotbedSummaryTitle,
+  WatchedTimerCompactLabel,
+  WatchedTimerSummaryTitle,
+} from "./WatchedSelectEvents";
 import { UserExclamationIcon } from "../UserExclamationIcon";
 import { Button, InlineButton } from "../ui/button";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
@@ -164,7 +171,7 @@ export function goalNowItem(
           padding="compact"
           aria-label={resolve(msg("Goal objective"))}
         >
-          <p className="whitespace-pre-wrap wrap-anywhere text-sm">{presentation.objective}</p>
+          <RichText text={presentation.objective} className="text-sm" />
         </PopoverPopup>
       </Popover>
     ),
@@ -302,6 +309,7 @@ function backgroundWorkNowItem(
       watchedThreadId !== null ? watchedThreadDisplayTitle(taskWithTargets) : null;
     const watchedThreads = watchedThreadsFromTask(taskWithTargets);
     const workstreamWatch = workstreamWatchHoldFromTask(taskWithTargets);
+    const selectEvent = pending ? classifyMcpEventWatchTask(pending) : null;
     return {
       task,
       taskId: task.taskId,
@@ -310,8 +318,15 @@ function backgroundWorkNowItem(
       watchedThreadTitle,
       watchedThreads,
       workstreamWatch,
+      selectEvent,
       label:
-        item?.type === "command_execution" && commandDisplayText(item.input) === task.label ? (
+        selectEvent?.kind === "timer" ? (
+          <WatchedTimerCompactLabel
+            environmentId={input.environmentId}
+            at={selectEvent.at}
+            locale={input.locale}
+          />
+        ) : item?.type === "command_execution" && commandDisplayText(item.input) === task.label ? (
           <span className="font-mono in-data-[slot=popover-popup]:whitespace-pre-wrap">
             {task.label}
           </span>
@@ -489,6 +504,18 @@ function backgroundWorkNowItem(
       workstreamWatchTitle
     ) : askedThreadTitle !== null ? (
       askedThreadTitle
+    ) : only?.selectEvent?.kind === "hotbed" ? (
+      <WatchedHotbedSummaryTitle
+        environmentId={input.environmentId}
+        threadId={input.threadId}
+        commandId={only.selectEvent.commandId}
+      />
+    ) : only?.selectEvent?.kind === "timer" ? (
+      <WatchedTimerSummaryTitle
+        environmentId={input.environmentId}
+        at={only.selectEvent.at}
+        locale={input.locale}
+      />
     ) : only && typeof only.label !== "string" && only.task.label !== only.task.kind ? (
       <>
         {presentation.waiting ? (
@@ -557,6 +584,7 @@ function backgroundWorkNowItem(
         threadId={input.threadId}
         tasks={input.tasks}
         turnItems={input.turnItems}
+        locale={input.locale}
         onOpenThread={onOpenThread}
         onOpenWorkstream={onOpenWorkstream}
         lineLabel={forUser ? undefined : only?.task.label}

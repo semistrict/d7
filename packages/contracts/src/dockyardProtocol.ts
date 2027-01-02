@@ -24,13 +24,31 @@ import {
   PullRequestState,
 } from "./pullRequest.ts";
 import { ThreadHold, ThreadHoldId } from "./threadHold.ts";
+import { CloudPeerAccess } from "./settings.ts";
 
 export const DOCKYARD_THREADS_PATH = "/_d7/threads";
 export const DOCKYARD_CALL_PATH = "/_d7/call";
+export const DOCKYARD_PEERS_PATH = "/_d7/peers";
+
+/** Another environment signed into the same Dockyard 7 account, reported by D7 Cloud. */
+export const DockyardPeerInfo = Schema.Struct({
+  environmentId: EnvironmentId,
+  label: Schema.String,
+  online: Schema.Boolean,
+  access: CloudPeerAccess,
+  linkedAt: IsoDateTime,
+  lastSeenAt: Schema.NullOr(IsoDateTime),
+});
+export type DockyardPeerInfo = typeof DockyardPeerInfo.Type;
+
+export const DockyardPeersResponse = Schema.Struct({
+  peers: Schema.Array(DockyardPeerInfo),
+});
+export type DockyardPeersResponse = typeof DockyardPeersResponse.Type;
 /** Their own words, because the cloud answers them for every socket of a machine, browsers' too. */
 export const DOCKYARD_THREADS_PING = "d7-threads-ping";
 export const DOCKYARD_THREADS_PONG = "d7-threads-pong";
-export const DOCKYARD_PROTOCOL_VERSION = 4;
+export const DOCKYARD_PROTOCOL_VERSION = 5;
 
 export const DOCKYARD_THREAD_TOOLS_PATH = "/api/dockyard/thread-tools";
 export const DOCKYARD_WATCH_HOLD_HEADER = "X-D7-Watch-Hold";
@@ -59,6 +77,73 @@ export const DockyardThreadTool = Schema.Struct({
   ),
 });
 export type DockyardThreadTool = typeof DockyardThreadTool.Type;
+
+/** The one tool agents have for everything the cloud keeps: it runs their code in a transaction. */
+export const TRANSACT_TOOL_NAME = "d7_transact";
+/** Asks the catalog for that tool alone, without the ones it replaced. */
+export const THREAD_TOOLS_VERSION = "2";
+
+/** What only the calling machine knows about a tool call. Every part may be missing. */
+export const ThreadToolContext = Schema.Struct({
+  model: Schema.optional(Schema.String),
+  localProjectId: Schema.optional(Schema.String),
+  /** Where new tasks were found. */
+  provenance: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
+  /** The checkout a review is requested for. */
+  checkout: Schema.optional(
+    Schema.Struct({
+      repo: Schema.optional(Schema.String),
+      branch: Schema.optional(Schema.String),
+      base: Schema.optional(Schema.String),
+      head: Schema.optional(Schema.String),
+    }),
+  ),
+  /** Length-limited summary of how the user guided the thread, attached when requesting a review. */
+  userGuidance: Schema.optional(
+    Schema.Struct({
+      summary: Schema.String,
+      truncated: Schema.Boolean,
+    }),
+  ),
+  /** The machine's own threads among those the call names. */
+  threads: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        threadId: TrimmedNonEmptyString,
+        environmentId: Schema.optional(Schema.NullOr(Schema.String)),
+        title: Schema.optional(Schema.String),
+        branch: Schema.optional(Schema.NullOr(Schema.String)),
+      }),
+    ),
+  ),
+  /**
+   * What the caller is held to, with the reason it is told. A delegate does shared work, but what
+   * runs its parent's thread or speaks for the user is not its to change.
+   */
+  limit: Schema.optional(
+    Schema.Struct({
+      to: Schema.Literals(["reads", "delegated"]),
+      reason: Schema.String,
+    }),
+  ),
+});
+export type ThreadToolContext = typeof ThreadToolContext.Type;
+
+/** What a tool reply tells the calling machine as its `machine`, never shown to the agent. */
+export const ThreadToolMachineReply = Schema.Struct({
+  /** Workstreams made without saying whether the calling thread belongs in them. */
+  createdWorkstreamIds: Schema.optional(Schema.Array(Schema.String)),
+  /** The workstream the calling thread now coordinates. */
+  coordinating: Schema.optional(
+    Schema.Struct({
+      workstreamId: Schema.String,
+      title: Schema.String,
+      description: Schema.String,
+      avatarSeed: Schema.String,
+    }),
+  ),
+});
+export type ThreadToolMachineReply = typeof ThreadToolMachineReply.Type;
 
 export const WORKSTREAM_WATCH_PREFIX = "workstream-watch:";
 export const WORKSTREAM_PR_PREFIX = "workstream-pr:";
@@ -277,9 +362,21 @@ export const StartCoordinator = Schema.Struct({
 });
 export type StartCoordinator = typeof StartCoordinator.Type;
 
+/** Delivered until acknowledged to settle a linked thread on a v5+ machine when closing a workstream. */
+export const SettleThread = Schema.Struct({
+  type: Schema.Literal("settle-thread"),
+  id: DeliveryId,
+  threadId: ThreadId,
+  workstreamId: TrimmedNonEmptyString,
+  /** When workstream close was requested; machines skip settling if newer work started after this timestamp. */
+  requestedAt: Schema.optional(IsoDateTime),
+});
+export type SettleThread = typeof SettleThread.Type;
+
 export const CloudFrame = Schema.Union([
   RetireCoordinator,
   StartCoordinator,
+  SettleThread,
   /** Everything the machine should do for the cloud now, so nothing missed while apart matters. */
   Schema.Struct({
     type: Schema.Literal("welcome"),

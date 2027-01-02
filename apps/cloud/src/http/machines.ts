@@ -8,9 +8,11 @@ import {
 import {
   CloudCall,
   DOCKYARD_CALL_PATH,
+  DOCKYARD_PEERS_PATH,
   DOCKYARD_THREADS_PATH,
   DOCKYARD_THREAD_TOOLS_PATH,
 } from "@t3tools/contracts/dockyardProtocol";
+import { DEFAULT_CLOUD_PEER_ACCESS } from "@t3tools/contracts/settings";
 import {
   RelayAccessTokenType,
   RelayWebClientId,
@@ -20,13 +22,18 @@ import {
 import { SIDE_PANEL_PAGE_ROUTE_PREFIX } from "@t3tools/contracts/sidePanel";
 import { orgRegistryStub, orgStub, type AppEnv, userProfileStub } from "../env.ts";
 import type { ActiveMemberAccess } from "../durable-objects/org-do.ts";
-import { renderLocalBrowserConnectPage, renderLocalBrowserErrorPage } from "../lib/auth-pages.tsx";
 import { fromOwnPage } from "../lib/auth-request.ts";
 import { decryptJson, encryptJson, randomToken, sha256Hex } from "../lib/crypto.ts";
 import type { ForgeOrg } from "../lib/forge/index.ts";
 import { parseRequestOrgHost, resolveBaseDomain } from "../lib/org-host.ts";
 import { type CloudSession, readSessionFromRequest, verifyRequestDpop } from "../lib/session.ts";
 import { MACHINE_HISTORY_MAX_THREAD_BYTES } from "../lib/machine-history.ts";
+import {
+  ADD_UNPLACED_ACTIONS,
+  CREATE_WORKSTREAM_ACTIONS,
+  toolCallScope,
+  type ToolCallScope,
+} from "../transact/scope.ts";
 import {
   resolveThreadTargetOrgDecision,
   syncedShellThreadOrProjectBinding,
@@ -202,6 +209,8 @@ export async function handleLocalBrowserAuth(
     return new Response(null, { status: 405 });
   }
 
+  const { renderLocalBrowserConnectPage, renderLocalBrowserErrorPage } =
+    await import("../lib/auth-pages.tsx");
   const grant = token
     ? await decryptJson<LocalBrowserGrant>(env.SESSION_SECRET, "d7-local-browser", token)
     : null;
@@ -275,7 +284,13 @@ export async function handleLocalBrowserAuth(
     });
   }
 
-  if (!(await host.enroll(session.userId))) {
+  if (
+    !(await host.enroll(session.userId, {
+      environmentId: grant.environmentId,
+      label: grant.label,
+      machineId: grant.id,
+    }))
+  ) {
     return renderLocalBrowserErrorPage({
       title: "Could not connect computer",
       message: "Return to your local Dockyard 7 tab and try signing in again.",
@@ -294,6 +309,7 @@ export async function handleLocalBrowserAuth(
         "Maximum linked computers reached (32). Unlink an unused computer in Connections first.",
     });
   }
+  await Promise.resolve(host.announceEnrolled(session.userId, grant.id)).catch(() => undefined);
   return issueReceiptRedirect(session.userId);
 }
 
@@ -331,6 +347,64 @@ async function machines(env: AppEnv, owner: string, requestUrl?: URL) {
   );
 }
 
+type DescribedMachineEntry = Awaited<ReturnType<typeof machines>>[number];
+
+function pickPreferredMachine(
+  current: DescribedMachineEntry,
+  candidate: DescribedMachineEntry,
+): DescribedMachineEntry {
+  if (current.online !== candidate.online) {
+    return candidate.online ? candidate : current;
+  }
+  // Online machines report the current timestamp as lastSeenAt on every describe(), so use
+  // stable linkedAt + id tie-breaking to keep /v1/environments, /status, and /connect aligned.
+  if (current.online) {
+    if (candidate.linkedAt !== current.linkedAt) {
+      return candidate.linkedAt > current.linkedAt ? candidate : current;
+    }
+    return candidate.id > current.id ? candidate : current;
+  }
+  const currentSeen = current.lastSeenAt ?? current.linkedAt;
+  const candidateSeen = candidate.lastSeenAt ?? candidate.linkedAt;
+  if (candidateSeen !== currentSeen) {
+    return candidateSeen > currentSeen ? candidate : current;
+  }
+  if (candidate.linkedAt !== current.linkedAt) {
+    return candidate.linkedAt > current.linkedAt ? candidate : current;
+  }
+  return candidate.id > current.id ? candidate : current;
+}
+
+function selectMachineForEnvironment(
+  list: ReadonlyArray<DescribedMachineEntry>,
+  environmentId: string | null,
+): DescribedMachineEntry | undefined {
+  if (!environmentId) return undefined;
+  let best: DescribedMachineEntry | undefined;
+  for (const item of list) {
+    if (item.environmentId !== environmentId) continue;
+    best = best === undefined ? item : pickPreferredMachine(best, item);
+  }
+  return best;
+}
+
+function dedupeRelayEnvironments(list: ReadonlyArray<DescribedMachineEntry>) {
+  const byEnvironmentId = new Map<string, DescribedMachineEntry>();
+  for (const item of list) {
+    if (!item.environmentId) continue;
+    const existing = byEnvironmentId.get(item.environmentId);
+    byEnvironmentId.set(
+      item.environmentId,
+      existing === undefined ? item : pickPreferredMachine(existing, item),
+    );
+  }
+  return [...byEnvironmentId.values()].map((item) => ({
+    ...item,
+    environmentId: item.environmentId!,
+    label: item.label?.trim() || item.environmentId!,
+  }));
+}
+
 export async function machineAccount(request: Request, env: AppEnv, owner: string) {
   const url = new URL(request.url);
   if (
@@ -357,10 +431,10 @@ export async function machineAccount(request: Request, env: AppEnv, owner: strin
     isCloudMachineId(id) ? env.CLOUD_MACHINE_DO.getByName(id) : env.MACHINE_DO.getByName(id);
   const profile = userProfileStub(env, owner);
   if (url.pathname.endsWith("/history")) {
-    const matching = (await machines(env, owner, url)).filter(
-      (item) => item.environmentId === url.searchParams.get("environment"),
+    const machine = selectMachineForEnvironment(
+      await machines(env, owner, url),
+      url.searchParams.get("environment"),
     );
-    const machine = matching.find((item) => item.online) ?? matching[0];
     if (!machine) return missing();
     const thread = url.searchParams.get("thread");
     const data = await machineStub(machine.id).history(
@@ -378,16 +452,17 @@ export async function machineAccount(request: Request, env: AppEnv, owner: strin
     const token = await request.text();
     const grant = await decryptJson<{
       id: string;
+      environmentId?: string;
       label: string;
       expires: number;
       challenge?: string;
     }>(env.SESSION_SECRET, "d7-device", token);
     if (!grant || grant.expires <= DateTime.nowUnsafe().epochMilliseconds) return denied();
-    const { id, label, challenge } = grant;
+    const { id, environmentId, label, challenge } = grant;
     if (action === "inspect") return json({ label, code: (challenge ?? id).slice(0, 8) });
     const host = env.MACHINE_DO.getByName(id);
     if (challenge) return (await host.resume(owner, challenge)) ? json({ ok: true }) : denied();
-    if (!(await host.enroll(owner))) return denied();
+    if (!(await host.enroll(owner, { environmentId, label, machineId: id }))) return denied();
     if (!(await profile.addMachine(id))) {
       await host.revoke(owner);
       return Response.json(
@@ -398,6 +473,7 @@ export async function machineAccount(request: Request, env: AppEnv, owner: strin
         { status: 409 },
       );
     }
+    await Promise.resolve(host.announceEnrolled(owner, id)).catch(() => undefined);
     return json({ ok: true });
   }
   if (action === "create-cloud") {
@@ -463,6 +539,7 @@ interface MachineThreadScopeHints {
   readonly isCreateWorkstream: boolean;
   readonly isImplicitTaskSuggest: boolean;
   readonly isImplicitWrite: boolean;
+  readonly toolCall: ToolCallScope | null;
 }
 
 async function extractMachineThreadScopeHints(
@@ -479,8 +556,17 @@ async function extractMachineThreadScopeHints(
     url.pathname === "/api/dockyard/reviews" ||
     url.pathname.startsWith("/api/dockyard/reviews/") ||
     /^\/api\/dockyard\/projects\/[^/]+\/reviews(?:\/|$)/.test(url.pathname);
+  const isReviewGuidesRoute =
+    url.pathname === "/api/dockyard/review-guides" ||
+    url.pathname.startsWith("/api/dockyard/review-guides/");
   const isThreadToolsRoute = url.pathname === DOCKYARD_THREAD_TOOLS_PATH;
-  if (!headerThreadId && !isWorkstreamContextRoute && !isReviewsRoute && !isThreadToolsRoute) {
+  if (
+    !headerThreadId &&
+    !isWorkstreamContextRoute &&
+    !isReviewsRoute &&
+    !isReviewGuidesRoute &&
+    !isThreadToolsRoute
+  ) {
     return null;
   }
 
@@ -491,17 +577,31 @@ async function extractMachineThreadScopeHints(
     (wsPathMatch?.[1] ? safeDecodePathSegment(wsPathMatch[1]) : null) ??
     (url.searchParams.get("workstreamId")?.trim() || null);
   const headerLocalProjectId = request.headers.get("X-D7-Local-Project-Id")?.trim() || null;
-  let localProjectId = url.searchParams.get("projectId")?.trim() || null;
+  let localProjectId =
+    url.searchParams.get("projectId")?.trim() ||
+    url.searchParams.get("localProjectId")?.trim() ||
+    null;
   let fallbackRepoHint = url.searchParams.get("repo")?.trim() || null;
+  if (!fallbackRepoHint && isReviewGuidesRoute) {
+    const host = url.searchParams.get("host")?.trim();
+    const repository = url.searchParams.get("repository")?.trim();
+    if (host && repository) {
+      fallbackRepoHint = `${host}/${repository}`;
+    } else if (repository) {
+      fallbackRepoHint = repository;
+    }
+  }
   const method = request.method.toUpperCase();
-  const isCreateWorkstream = method === "POST" && url.pathname === "/api/dockyard/workstreams";
+  const isCreateRoute = method === "POST" && url.pathname === "/api/dockyard/workstreams";
+  let toolCall: ToolCallScope | null = null;
 
   if (
-    method === "POST" &&
-    (isCreateWorkstream ||
-      url.pathname === "/api/dockyard/tasks/suggest" ||
-      url.pathname === "/api/dockyard/reviews" ||
-      url.pathname === DOCKYARD_THREAD_TOOLS_PATH)
+    (method === "POST" &&
+      (isCreateRoute ||
+        url.pathname === "/api/dockyard/tasks/suggest" ||
+        url.pathname === "/api/dockyard/reviews" ||
+        url.pathname === DOCKYARD_THREAD_TOOLS_PATH)) ||
+    ((method === "PUT" || method === "POST") && isReviewGuidesRoute)
   ) {
     const body = (await request
       .clone()
@@ -537,37 +637,29 @@ async function extractMachineThreadScopeHints(
         ) {
           localProjectId = body.localProjectId.trim();
         }
-      } else if (url.pathname === DOCKYARD_THREAD_TOOLS_PATH) {
-        const args = body.arguments;
-        if (args && typeof args === "object") {
-          const record = args as {
-            workstreamId?: unknown;
-            sourceWorkstreamId?: unknown;
-            intoWorkstreamId?: unknown;
-            repo?: unknown;
-            localProjectId?: unknown;
-          };
-          const wsId =
-            typeof record.workstreamId === "string" && record.workstreamId.trim()
-              ? record.workstreamId.trim()
-              : typeof record.sourceWorkstreamId === "string" && record.sourceWorkstreamId.trim()
-                ? record.sourceWorkstreamId.trim()
-                : typeof record.intoWorkstreamId === "string" && record.intoWorkstreamId.trim()
-                  ? record.intoWorkstreamId.trim()
-                  : "";
-          if (!requestedWorkstreamId && wsId) {
-            requestedWorkstreamId = wsId;
-          }
-          const repoArg = record.repo;
-          if (!fallbackRepoHint && typeof repoArg === "string" && repoArg.trim()) {
-            fallbackRepoHint = repoArg.trim();
-          }
-          const localProjectArg = record.localProjectId;
-          if (!localProjectId && typeof localProjectArg === "string" && localProjectArg.trim()) {
-            localProjectId = localProjectArg.trim();
+      } else if (isReviewGuidesRoute) {
+        const host = typeof body.host === "string" ? body.host.trim() : "";
+        const repository = typeof body.repository === "string" ? body.repository.trim() : "";
+        if (!fallbackRepoHint) {
+          if (host && repository) {
+            fallbackRepoHint = `${host}/${repository}`;
+          } else if (repository) {
+            fallbackRepoHint = repository;
           }
         }
-      } else if (!fallbackRepoHint && isCreateWorkstream && Array.isArray(body.projectRepos)) {
+        if (
+          !localProjectId &&
+          typeof body.localProjectId === "string" &&
+          body.localProjectId.trim()
+        ) {
+          localProjectId = body.localProjectId.trim();
+        }
+      } else if (url.pathname === DOCKYARD_THREAD_TOOLS_PATH) {
+        toolCall = toolCallScope(body);
+        requestedWorkstreamId ??= toolCall.workstreamId;
+        fallbackRepoHint ??= toolCall.repo;
+        localProjectId ??= toolCall.localProjectId;
+      } else if (!fallbackRepoHint && isCreateRoute && Array.isArray(body.projectRepos)) {
         const firstRepo = body.projectRepos.find(
           (entry): entry is string => typeof entry === "string" && entry.trim().length > 0,
         );
@@ -579,21 +671,24 @@ async function extractMachineThreadScopeHints(
     localProjectId = headerLocalProjectId;
   }
 
+  const isCreateWorkstream = isCreateRoute || toolCall?.createsWorkstream === true;
   const isImplicitTaskSuggest =
     method === "POST" && url.pathname === "/api/dockyard/tasks/suggest" && !requestedWorkstreamId;
   const isImplicitWrite =
     isCreateWorkstream ||
     isImplicitTaskSuggest ||
+    toolCall?.addsUnplaced === true ||
     (method !== "GET" &&
       method !== "HEAD" &&
       !requestedWorkstreamId &&
       (url.pathname === "/api/dockyard/memories" ||
         url.pathname === "/api/dockyard/memories/import" ||
         url.pathname === "/api/dockyard/projects" ||
-        url.pathname === "/api/dockyard/reviews"));
+        url.pathname === "/api/dockyard/reviews" ||
+        url.pathname === "/api/dockyard/review-guides"));
 
   if (
-    isReviewsRoute &&
+    (isReviewsRoute || isReviewGuidesRoute) &&
     !headerThreadId &&
     !targetThreadId &&
     !requestedWorkstreamId &&
@@ -612,6 +707,7 @@ async function extractMachineThreadScopeHints(
     isCreateWorkstream,
     isImplicitTaskSuggest,
     isImplicitWrite,
+    toolCall,
   };
 }
 
@@ -659,14 +755,19 @@ export async function authenticateMachineSession(
 
   let chosen: ForgeOrg | null = null;
   let chosenAccess: ActiveMemberAccess | null = null;
+  let misplaced: ReadonlyArray<string> = [];
 
   const isReviewsRoute =
     url.pathname === "/api/dockyard/reviews" ||
     url.pathname.startsWith("/api/dockyard/reviews/") ||
     /^\/api\/dockyard\/projects\/[^/]+\/reviews(?:\/|$)/.test(url.pathname);
-  const explicitOrgId = isReviewsRoute
-    ? request.headers.get("X-D7-Org-Id")?.trim() || url.searchParams.get("orgId")?.trim() || null
-    : null;
+  const isReviewGuidesRoute =
+    url.pathname === "/api/dockyard/review-guides" ||
+    url.pathname.startsWith("/api/dockyard/review-guides/");
+  const explicitOrgId =
+    isReviewsRoute || isReviewGuidesRoute
+      ? request.headers.get("X-D7-Org-Id")?.trim() || url.searchParams.get("orgId")?.trim() || null
+      : null;
 
   if (explicitOrgId) {
     const matchedOrg = cachedOrgs.find((org) => org.orgId === explicitOrgId) ?? null;
@@ -1049,90 +1150,93 @@ export async function authenticateMachineSession(
       return match;
     };
 
-    let chosenEntry: ActiveRoutingEntry | null = null;
-    if (threadScope.isCreateWorkstream) {
-      if (hadFailedScopeProbe || bindingLookupFailed || projectDecision.kind === "ambiguous") {
-        chosenEntry = null;
-      } else if (projectMatch) {
-        chosenEntry = projectMatch;
-      } else if (hadFailedThreadLinkProbe) {
-        chosenEntry = null;
-      } else {
+    const explicitWorkstreamMatch =
+      pickPreferred(workstreamMatches) ??
+      (threadScope.requestedWorkstreamId && unknownWorkstreamEntries.length > 0
+        ? pickPreferred(unknownWorkstreamEntries)
+        : null);
+
+    const choose = ({
+      isCreateWorkstream,
+      isImplicitTaskSuggest,
+      isImplicitWrite,
+    }: {
+      readonly isCreateWorkstream: boolean;
+      readonly isImplicitTaskSuggest: boolean;
+      readonly isImplicitWrite: boolean;
+    }): ActiveRoutingEntry | null => {
+      if (isCreateWorkstream) {
+        if (hadFailedScopeProbe || bindingLookupFailed || projectDecision.kind === "ambiguous") {
+          return null;
+        }
+        // Ahead of a workstream the same code names, which then is not found and nothing is saved.
+        if (projectMatch) return projectMatch;
+        if (explicitWorkstreamMatch) return explicitWorkstreamMatch;
+        if (hadFailedThreadLinkProbe) return null;
         const activeMatch = pickUniquePreferred(activeThreadWorkstreamMatches);
-        if (activeMatch.kind === "matched") {
-          chosenEntry = activeMatch.entry;
-        } else if (activeMatch.kind === "ambiguous") {
-          chosenEntry = null;
-        } else {
-          const nonArchivedMatch = pickUniquePreferred(nonArchivedThreadWorkstreamMatches);
-          chosenEntry =
-            nonArchivedMatch.kind === "matched"
-              ? nonArchivedMatch.entry
-              : nonArchivedMatch.kind === "ambiguous"
-                ? null
-                : (activeEntries[0] ?? null);
-        }
+        if (activeMatch.kind === "matched") return activeMatch.entry;
+        if (activeMatch.kind === "ambiguous") return null;
+        const nonArchivedMatch = pickUniquePreferred(nonArchivedThreadWorkstreamMatches);
+        if (nonArchivedMatch.kind === "matched") return nonArchivedMatch.entry;
+        if (nonArchivedMatch.kind === "ambiguous") return null;
+        return activeEntries[0] ?? null;
       }
-    } else if (threadScope.isImplicitTaskSuggest) {
-      const activeMatch = resolveUniqueThreadWriteMatch(activeThreadWorkstreamMatches);
-      if (activeMatch.kind === "matched") {
-        chosenEntry = activeMatch.entry;
-      } else if (
-        activeMatch.kind === "ambiguous" ||
-        hadFailedScopeProbe ||
-        hadFailedThreadLinkProbe ||
-        bindingLookupFailed ||
-        projectDecision.kind === "ambiguous"
-      ) {
-        chosenEntry = null;
-      } else {
-        chosenEntry = projectMatch ?? activeEntries[0] ?? null;
-      }
-    } else {
-      const explicitWorkstreamMatch =
-        pickPreferred(workstreamMatches) ??
-        (threadScope.requestedWorkstreamId && unknownWorkstreamEntries.length > 0
-          ? (pickPreferred(unknownWorkstreamEntries) ?? null)
-          : null);
-      if (explicitWorkstreamMatch) {
-        chosenEntry = explicitWorkstreamMatch;
-      } else if (threadScope.isImplicitWrite) {
+      if (isImplicitTaskSuggest) {
         const activeMatch = resolveUniqueThreadWriteMatch(activeThreadWorkstreamMatches);
-        if (activeMatch.kind === "matched") {
-          chosenEntry = activeMatch.entry;
-        } else if (activeMatch.kind === "ambiguous" || hadFailedThreadLinkProbe) {
-          // If another org's active-link probe failed, that org could hold the sole active link,
-          // which takes precedence over completed/paused links and project fallback.
-          chosenEntry = null;
-        } else {
-          const nonArchivedMatch = pickUniquePreferred(nonArchivedThreadWorkstreamMatches);
-          if (nonArchivedMatch.kind === "matched") {
-            chosenEntry = nonArchivedMatch.entry;
-          } else if (
-            nonArchivedMatch.kind === "ambiguous" ||
-            hadFailedScopeProbe ||
-            bindingLookupFailed ||
-            projectDecision.kind === "ambiguous"
-          ) {
-            chosenEntry = null;
-          } else {
-            chosenEntry = projectMatch ?? activeEntries[0] ?? null;
-          }
+        if (activeMatch.kind === "matched") return activeMatch.entry;
+        if (
+          activeMatch.kind === "ambiguous" ||
+          hadFailedScopeProbe ||
+          hadFailedThreadLinkProbe ||
+          bindingLookupFailed ||
+          projectDecision.kind === "ambiguous"
+        ) {
+          return null;
         }
-      } else {
-        const threadWorkstreamMatch =
-          pickPreferred(activeThreadWorkstreamMatches) ??
-          pickPreferred(nonArchivedThreadWorkstreamMatches);
-        chosenEntry =
-          threadWorkstreamMatch ??
-          projectMatch ??
-          (projectDecision.kind === "ambiguous" ? ambiguousFallback : (activeEntries[0] ?? null));
+        return projectMatch ?? activeEntries[0] ?? null;
       }
-    }
+      if (isImplicitWrite) {
+        const activeMatch = resolveUniqueThreadWriteMatch(activeThreadWorkstreamMatches);
+        if (activeMatch.kind === "matched") return activeMatch.entry;
+        // If another org's active-link probe failed, that org could hold the sole active link,
+        // which takes precedence over completed/paused links and project fallback.
+        if (activeMatch.kind === "ambiguous" || hadFailedThreadLinkProbe) return null;
+        const nonArchivedMatch = pickUniquePreferred(nonArchivedThreadWorkstreamMatches);
+        if (nonArchivedMatch.kind === "matched") return nonArchivedMatch.entry;
+        if (
+          nonArchivedMatch.kind === "ambiguous" ||
+          hadFailedScopeProbe ||
+          bindingLookupFailed ||
+          projectDecision.kind === "ambiguous"
+        ) {
+          return null;
+        }
+        return projectMatch ?? explicitWorkstreamMatch ?? activeEntries[0] ?? null;
+      }
+      if (explicitWorkstreamMatch) return explicitWorkstreamMatch;
+      return (
+        pickPreferred(activeThreadWorkstreamMatches) ??
+        pickPreferred(nonArchivedThreadWorkstreamMatches) ??
+        projectMatch ??
+        (projectDecision.kind === "ambiguous" ? ambiguousFallback : (activeEntries[0] ?? null))
+      );
+    };
+    const chosenEntry = choose(threadScope);
 
     if (chosenEntry) {
       chosen = chosenEntry.org;
       chosenAccess = chosenEntry.access;
+      // Code can create things its text does not show, or several that by themselves would go to
+      // different organizations. What would not have come here for sure is refused when called.
+      const strays = (isCreateWorkstream: boolean) =>
+        choose({ isCreateWorkstream, isImplicitTaskSuggest: false, isImplicitWrite: true }) !==
+        chosenEntry;
+      if (threadScope.toolCall?.isCode) {
+        misplaced = [
+          ...(strays(true) ? CREATE_WORKSTREAM_ACTIONS : []),
+          ...(strays(false) ? ADD_UNPLACED_ACTIONS : []),
+        ];
+      }
     }
   } else {
     for (const candidate of orderedCandidates) {
@@ -1171,6 +1275,7 @@ export async function authenticateMachineSession(
     issuedAt: now,
     expiresAt: now + 3_600_000,
     sessionMethod: "machine-proxy",
+    ...(misplaced.length > 0 ? { misplacedActions: misplaced } : {}),
   };
 }
 
@@ -1253,7 +1358,7 @@ export async function resolveOwnerMachine(
 }
 
 /** A thread's whole synced history and its repository: what a teammate's fork starts from. */
-export async function readOwnerThreadForkSource(
+async function readOwnerThreadForkSource(
   env: AppEnv,
   ownerUserId: string,
   threadId: string,
@@ -1278,6 +1383,32 @@ export async function readOwnerThreadForkSource(
     if (cleanEnvId) return null;
   }
   return null;
+}
+
+/**
+ * {@link readOwnerThreadForkSource} for a thread `viewer` may read: one shared with them in `org`,
+ * or one on their own machines, which needs no sharing.
+ */
+export async function readViewableThread(
+  env: AppEnv,
+  org: Pick<ReturnType<typeof orgStub>, "getThreadAccess">,
+  viewer: { readonly userId: string; readonly userLogin: string; readonly canWrite: boolean },
+  threadId: string,
+  environmentId: string | null,
+) {
+  const access = await org.getThreadAccess(
+    threadId,
+    viewer.userId,
+    viewer.canWrite,
+    viewer.userLogin,
+  );
+  const shared = access && access.myRole !== "none" && access.ownerUserId ? access : null;
+  return readOwnerThreadForkSource(
+    env,
+    shared?.ownerUserId ?? viewer.userId,
+    threadId,
+    environmentId ?? shared?.environmentId ?? null,
+  );
 }
 
 const RELAY_CORS_HEADERS: Record<string, string> = {
@@ -1320,9 +1451,7 @@ async function relayInner(request: Request, env: AppEnv, url: URL) {
   )
     return denied();
   if (list && request.method === "GET" && header.startsWith("Bearer ") && !grant.proof) {
-    const environments = (await machines(env, grant.owner, url)).filter(
-      (item) => item.environmentId,
-    );
+    const environments = dedupeRelayEnvironments(await machines(env, grant.owner, url));
     return json({ environments });
   }
   if (request.method !== "POST") return denied();
@@ -1371,10 +1500,7 @@ async function relayInner(request: Request, env: AppEnv, url: URL) {
   )
     return denied();
   const environmentId = decodeURIComponent(match[1]!);
-  const matching = (await machines(env, grant.owner, url)).filter(
-    (m) => m.environmentId === environmentId,
-  );
-  const machine = matching.find((m) => m.online) ?? matching[0];
+  const machine = selectMachineForEnvironment(await machines(env, grant.owner, url), environmentId);
   if (!machine) return missing();
   const endpoint = machine.endpoint;
   if (match[2] === "status")
@@ -1605,6 +1731,116 @@ export async function machineTransport(request: Request, env: AppEnv, url: URL) 
     });
   }
   if (
+    (url.pathname === DOCKYARD_PEERS_PATH || url.pathname.startsWith(`${DOCKYARD_PEERS_PATH}/`)) &&
+    url.hostname === base
+  ) {
+    const callerMachineId = await requestingMachineId(request);
+    const callerEnvironmentId = request.headers.get("X-D7-Environment-Id")?.trim();
+    if (!callerMachineId || !callerEnvironmentId) return denied();
+    const callerStub = env.MACHINE_DO.getByName(callerMachineId);
+    const owner = await callerStub.linkedOwner(callerEnvironmentId);
+    if (!owner) return denied();
+
+    const rows = await userProfileStub(env, owner).machineList();
+    if (url.pathname === DOCKYARD_PEERS_PATH) {
+      if (request.method !== "GET") return new Response(null, { status: 405 });
+      const described = await Promise.all(
+        rows
+          .filter((row) => !isCloudMachineId(row.id))
+          .map(async (row) => {
+            const desc = await env.MACHINE_DO.getByName(row.id).describe(owner);
+            return desc && desc.environmentId ? { row, desc } : null;
+          }),
+      );
+      const byEnvironmentId = new Map<
+        string,
+        {
+          readonly environmentId: string;
+          readonly label: string;
+          readonly online: boolean;
+          readonly access: string;
+          readonly linkedAt: string;
+          readonly lastSeenAt: string | null;
+        }
+      >();
+      for (const item of described) {
+        if (!item) continue;
+        const envId = item.desc.environmentId!;
+        if (envId === callerEnvironmentId) continue;
+        const candidate = {
+          environmentId: envId,
+          label: item.desc.label ?? envId,
+          online: item.desc.online,
+          access: item.desc.peerAccess ?? DEFAULT_CLOUD_PEER_ACCESS,
+          linkedAt: item.row.linked_at,
+          lastSeenAt: item.desc.lastSeenAt ?? null,
+        };
+        const existing = byEnvironmentId.get(envId);
+        if (!existing || (!existing.online && candidate.online)) {
+          byEnvironmentId.set(envId, candidate);
+        }
+      }
+      const peers = [...byEnvironmentId.values()].toSorted(
+        (left, right) =>
+          left.label.localeCompare(right.label) ||
+          left.environmentId.localeCompare(right.environmentId),
+      );
+      return json({ peers });
+    }
+
+    const match = /^\/_d7\/peers\/([^/]+)(\/.*)$/.exec(url.pathname);
+    if (!match) return missing();
+    const targetEnvironmentId = safeDecodePathSegment(match[1]!);
+    const subpath = match[2]!;
+    if (!targetEnvironmentId) return missing();
+    if (targetEnvironmentId === callerEnvironmentId) {
+      return Response.json({ error: "cannot_call_self" }, { status: 400 });
+    }
+
+    const [callerDesc, targetCandidates] = await Promise.all([
+      callerStub.describe(owner),
+      Promise.all(
+        rows
+          .filter((row) => !isCloudMachineId(row.id))
+          .map(async (row) => {
+            const desc = await env.MACHINE_DO.getByName(row.id).describe(owner);
+            return desc && desc.environmentId === targetEnvironmentId
+              ? { id: row.id, online: desc.online }
+              : null;
+          }),
+      ),
+    ]);
+    const matchingTargets = targetCandidates.filter(
+      (candidate): candidate is { readonly id: string; readonly online: boolean } =>
+        candidate !== null,
+    );
+    const target = matchingTargets.find((candidate) => candidate.online) ?? matchingTargets[0];
+    if (!target) {
+      return Response.json({ error: "peer_not_found" }, { status: 404 });
+    }
+    if (!target.online) {
+      return Response.json({ error: "peer_offline" }, { status: 503 });
+    }
+
+    const callerLabel = callerDesc?.label ?? callerEnvironmentId;
+    const forwardedHeaders = new Headers(request.headers);
+    forwardedHeaders.delete("Authorization");
+    forwardedHeaders.delete("Cookie");
+    forwardedHeaders.delete("Origin");
+    forwardedHeaders.set("X-D7-Owner-User-Id", owner);
+    forwardedHeaders.set("X-D7-Peer-Environment-Id", callerEnvironmentId);
+    forwardedHeaders.set("X-D7-Peer-Label", encodeURIComponent(callerLabel));
+    const forwardedInit: RequestInit & { duplex?: "half" } = {
+      method: request.method,
+      headers: forwardedHeaders,
+      ...(request.method !== "GET" && request.method !== "HEAD" && request.body !== null
+        ? { body: request.body, duplex: "half" as const }
+        : {}),
+    };
+    const forwarded = new Request(`https://peer.internal${subpath}${url.search}`, forwardedInit);
+    return env.MACHINE_DO.getByName(target.id).fetch(forwarded);
+  }
+  if (
     (url.pathname === DOCKYARD_THREADS_PATH || url.pathname === DOCKYARD_CALL_PATH) &&
     url.hostname === base
   ) {
@@ -1637,6 +1873,7 @@ export async function machineTransport(request: Request, env: AppEnv, url: URL) 
       const token = await encryptJson(env.SESSION_SECRET, "d7-device", {
         challenge,
         id,
+        environmentId,
         label,
         expires: DateTime.nowUnsafe().epochMilliseconds + 600000,
       });
@@ -1671,7 +1908,7 @@ export async function machineTransport(request: Request, env: AppEnv, url: URL) 
     }
     if (request.headers.get("Upgrade")?.toLowerCase() === "websocket") {
       return machine.fetch("https://host.internal/" + url.search, {
-        headers: { Upgrade: "websocket" },
+        headers: { Upgrade: "websocket", "X-D7-Machine-Id": id },
       });
     }
     if (request.method === "GET") return json(await machine.revisions(environmentId));

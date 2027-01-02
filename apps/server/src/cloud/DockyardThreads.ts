@@ -12,6 +12,7 @@ import {
   type Delivery,
   type DeliveryOutcome,
   type RetireCoordinator,
+  type SettleThread,
   type StartCoordinator,
   launchThreadId,
   type DescribedThread,
@@ -48,6 +49,7 @@ import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
@@ -650,6 +652,44 @@ export const make = Effect.fn("DockyardThreads.make")(function* (
       });
     }
     return accepted(sequence);
+  });
+
+  const settleThread = Effect.fn("DockyardThreads.settleThread")(function* ({
+    id,
+    threadId,
+    requestedAt,
+  }: SettleThread) {
+    const shell = yield* projections.getThreadShell(threadId);
+    if (!shell || shell.deletedAt !== null || movedTo(shell) !== null) {
+      return accepted(yield* events.latestApplicationSequence);
+    }
+    if (shell.archivedAt !== null || shell.settledOverride === "settled") {
+      return accepted(yield* events.latestApplicationSequence);
+    }
+    // Never settle a thread that is actively running or had newer work after the close request.
+    if (shell.activeRunId !== null) {
+      return accepted(yield* events.latestApplicationSequence);
+    }
+    const requestedAtMs = requestedAt !== undefined ? Date.parse(requestedAt) : Number.NaN;
+    if (Number.isFinite(requestedAtMs)) {
+      const latestActivityMs = Math.max(
+        shell.latestRunRequestedAt ? DateTime.toEpochMillis(shell.latestRunRequestedAt) : 0,
+        shell.latestRunStartedAt ? DateTime.toEpochMillis(shell.latestRunStartedAt) : 0,
+        shell.latestRunCompletedAt ? DateTime.toEpochMillis(shell.latestRunCompletedAt) : 0,
+        shell.latestUserMessageAt ? DateTime.toEpochMillis(shell.latestUserMessageAt) : 0,
+        shell.unsettledAt ? DateTime.toEpochMillis(shell.unsettledAt) : 0,
+      );
+      if (latestActivityMs > requestedAtMs) {
+        return accepted(yield* events.latestApplicationSequence);
+      }
+    }
+    yield* threads.closeThread({
+      action: "settle",
+      commandId: CommandId.make(`server:${id}:settle`),
+      threadId,
+      byOwnAgent: false,
+    });
+    return accepted(yield* events.latestApplicationSequence);
   });
 
   const startCoordinator = Effect.fn("DockyardThreads.startCoordinator")(function* (
@@ -1400,6 +1440,7 @@ export const make = Effect.fn("DockyardThreads.make")(function* (
         }
         case "retire-coordinator":
         case "start-coordinator":
+        case "settle-thread":
         case "deliver": {
           const delivery = frame.type === "deliver" ? frame.delivery : frame;
           const { threadId } = delivery;
@@ -1415,7 +1456,9 @@ export const make = Effect.fn("DockyardThreads.make")(function* (
                     "type" in delivery
                       ? delivery.type === "start-coordinator"
                         ? startCoordinator(delivery)
-                        : retireCoordinator(delivery)
+                        : delivery.type === "settle-thread"
+                          ? settleThread(delivery)
+                          : retireCoordinator(delivery)
                       : accept(delivery),
                   )
                   .pipe(

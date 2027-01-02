@@ -15,7 +15,6 @@ import {
   type PeerLinkThreadItemInput,
 } from "@t3tools/contracts/peerLink";
 import * as Context from "effect/Context";
-import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -29,7 +28,6 @@ import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import type * as HttpClientResponse from "effect/http/HttpClientResponse";
 
-import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import { linkedSnapshotHash } from "./linkedSnapshotHash.ts";
 import * as PeerLinks from "./PeerLinks.ts";
 
@@ -116,8 +114,8 @@ const fromStatus = (status: number, code: string | undefined, label: string) => 
       label,
       message:
         code === "linked_environments_off"
-          ? `${label} has linked environments turned off. If it runs an older D7 version, update it or turn them on in its Settings → Labs.`
-          : `${label} refused the read. Its link may have been revoked there; link it again.`,
+          ? `${label} has access from other Dockyard 7 machines turned off (Settings → Environments).`
+          : `${label} refused the read. Check that both machines are signed into the same Dockyard 7 account.`,
     });
   }
   return unreachable(label, `HTTP ${status}`);
@@ -182,7 +180,7 @@ const make = Effect.gen(function* () {
     const response = yield* HttpClient.withScope(httpClient)
       .execute(
         HttpClientRequest.get(`${resolved.url}${route}?${query}`).pipe(
-          HttpClientRequest.setHeaders({ authorization: `Bearer ${resolved.token}` }),
+          HttpClientRequest.setHeaders(resolved.headers),
         ),
       )
       .pipe(
@@ -206,12 +204,6 @@ const make = Effect.gen(function* () {
       return yield* failure;
     }
     yield* links.recordOutcome(input.environmentId, { error: null });
-    // A peer renews a link each time it is used, and says when it now ends.
-    const renewed = Option.flatMap(
-      Option.fromNullishOr(response.headers[McpInvocationContext.LINK_EXPIRES_AT_HEADER]),
-      DateTime.make,
-    );
-    if (Option.isSome(renewed)) yield* links.recordExpiry(input.environmentId, renewed.value);
     return { label, response, timeout };
   });
 

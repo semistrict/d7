@@ -5,6 +5,7 @@ import type {
   PullRequestReviewThread,
 } from "@t3tools/contracts/pullRequest";
 import type {
+  PullRequestReviewGuide,
   PullRequestReviewGuideExcerpt,
   PullRequestReviewGuideResult,
   PullRequestReviewGuideStop,
@@ -295,12 +296,54 @@ export function excerptExpansionOldContents(
   return [...oldPrefix, ...oldRows, ...suffix].join("");
 }
 
+const KNOWN_PROVIDER_LABELS: Readonly<Record<string, string>> = {
+  codex: "Codex",
+  claudeAgent: "Claude",
+  antigravity: "Antigravity",
+  opencode: "OpenCode",
+  cursor: "Cursor",
+  kiro: "Kiro",
+  muse: "Muse",
+  pi: "Pi",
+};
+
+/** Human-readable label for the agent and model that wrote a review guide. */
+export function formatReviewGuideAgent(
+  guide: Pick<PullRequestReviewGuide, "modelSelection" | "agent">,
+): string {
+  const modelLabel =
+    guide.agent?.modelLabel?.trim() || guide.agent?.model?.trim() || guide.modelSelection.model;
+  const providerKey = guide.agent?.provider?.trim() || guide.modelSelection.instanceId;
+  const providerLabel =
+    guide.agent?.providerLabel?.trim() || KNOWN_PROVIDER_LABELS[providerKey] || undefined;
+  const selectionEffort = guide.modelSelection.options?.find(
+    (option) =>
+      option.id === "reasoningEffort" || option.id === "effort" || option.id === "thought_level",
+  )?.value;
+  const effortRaw =
+    guide.agent?.options?.reasoningEffort ??
+    guide.agent?.options?.effort ??
+    guide.agent?.options?.thought_level ??
+    selectionEffort;
+  const effort = typeof effortRaw === "string" && effortRaw.trim() !== "" ? effortRaw.trim() : null;
+  const base =
+    providerLabel && !modelLabel.toLowerCase().includes(providerLabel.toLowerCase())
+      ? `${providerLabel} · ${modelLabel}`
+      : modelLabel;
+  return effort ? `${base} (${effort})` : base;
+}
+
 export function letterStopNotes(stop: PullRequestReviewGuideStop) {
   const lettered = stop.notes.map((note, index) => ({ marker: noteMarker(index), note }));
   const byExcerpt = stop.excerpts.map((excerpt) => {
     const lines = new Map<number, Array<{ marker: string; title: string }>>();
     for (const { marker, note } of lettered) {
-      if (note.path !== excerpt.path || note.line < excerpt.start || note.line > excerpt.end) {
+      if (
+        note.path !== excerpt.path ||
+        (note.side !== undefined && note.side !== excerpt.side) ||
+        note.line < excerpt.start ||
+        note.line > excerpt.end
+      ) {
         continue;
       }
       const entry = { marker, title: note.title };

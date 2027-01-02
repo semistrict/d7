@@ -165,6 +165,7 @@ export const ProposedPlanCard = memo(function ProposedPlanCard({
           type: "success",
           title: gt`Plan saved to workspace`,
           description: result.value.relativePath,
+          data: { literalDescription: true },
         });
         return;
       }

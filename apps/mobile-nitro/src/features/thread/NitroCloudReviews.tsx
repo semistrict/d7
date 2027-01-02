@@ -5,6 +5,9 @@ import {
   cloudFindingAvailableActions,
   cloudFindingDecisionLabel,
   cloudFindingFeedbackActionLabel,
+  cloudFindingIsDeviation,
+  cloudFindingIsShortcut,
+  cloudFindingKindLabel,
   cloudReviewCountsSummary,
   cloudReviewStateLabel,
   cloudReviewTriageSummary,
@@ -14,9 +17,9 @@ import {
   formatCloudReviewLocation,
   matchCloudReviewToSubagent,
   modelSelectionToDefaultReviewer,
+  partitionCloudFindings,
   resolveCloudFindingFeedbackEligibility,
   resolveCloudReviewTargetThreadId,
-  sortCloudFindings,
   sortCloudReviews,
   type CloudFindingFeedbackAction,
 } from "@t3tools/client-runtime/cloud-reviews";
@@ -293,6 +296,14 @@ function NitroCloudFindingRow(props: {
     );
   };
 
+  const isDeviation = cloudFindingIsDeviation(props.finding);
+  const isShortcut = cloudFindingIsShortcut(props.finding);
+  const kindLabel = isDeviation
+    ? cloudFindingKindLabel("deviation", m)
+    : isShortcut
+      ? cloudFindingKindLabel("shortcut", m)
+      : null;
+
   return (
     <View layout={{ gap: 4, paddingTop: 4 }}>
       <View
@@ -303,15 +314,39 @@ function NitroCloudFindingRow(props: {
           gap: 8,
         }}
       >
-        <Text
-          fontSize={12}
-          fontWeight="medium"
-          color={theme.foreground}
-          numberOfLines={2}
-          layout={{ flex: 1 }}
+        <View
+          layout={{
+            flex: 1,
+            flexDirection: "row",
+            flexWrap: "wrap",
+            alignItems: "baseline",
+            gap: 6,
+          }}
         >
-          {`F${props.finding.id} ${props.finding.title}`}
-        </Text>
+          {kindLabel ? (
+            <View
+              layout={{ paddingHorizontal: 5, paddingVertical: 1 }}
+              style={{ background: theme.subtle, cornerRadius: 4 }}
+            >
+              <Text
+                fontSize={10}
+                fontWeight="medium"
+                color={isDeviation ? theme.warning : theme.working}
+              >
+                {kindLabel}
+              </Text>
+            </View>
+          ) : null}
+          <Text
+            fontSize={12}
+            fontWeight="medium"
+            color={theme.foreground}
+            numberOfLines={2}
+            layout={{ flex: 1 }}
+          >
+            {`F${props.finding.id} ${props.finding.title}`}
+          </Text>
+        </View>
         <Text fontSize={11} color={theme.muted}>
           {cloudFindingDecisionLabel(props.finding.decision, m)}
         </Text>
@@ -536,7 +571,10 @@ export function NitroCloudReviewExpandableCard(props: {
   const activeReview = detail ?? props.review;
   const countsSummary = cloudReviewCountsSummary(activeReview, m);
   const triageSummary = cloudReviewTriageSummary(activeReview, m);
-  const findings = sortCloudFindings(activeReview.findings);
+  const { codeFindings, deviationFindings, shortcutFindings } = partitionCloudFindings(
+    activeReview.findings,
+  );
+  const hasSpecialFindings = deviationFindings.length > 0 || shortcutFindings.length > 0;
   const responses = detail?.responses ?? [];
   const walkthroughSteps = detail?.walkthrough?.steps ?? [];
 
@@ -760,18 +798,67 @@ export function NitroCloudReviewExpandableCard(props: {
             </Text>
           ) : null}
 
-          {findings.map((finding) => (
-            <NitroCloudFindingRow
-              key={`${activeReview.id}:${finding.id}`}
-              review={activeReview}
-              finding={finding}
-              canOperate={canOperate}
-              busy={busy}
-              onQuickAction={(findingId, action) => void handleQuickAction(findingId, action)}
-              onReopen={(findingId) => void handleReopen(findingId)}
-              findingFeedback={findingFeedback}
-            />
-          ))}
+          {deviationFindings.length > 0 ? (
+            <View layout={{ gap: 4 }}>
+              <Text fontSize={11} fontWeight="medium" color={theme.warning}>
+                {m(msg("Deviations from user guidance"))}
+              </Text>
+              {deviationFindings.map((finding) => (
+                <NitroCloudFindingRow
+                  key={`${activeReview.id}:${finding.id}`}
+                  review={activeReview}
+                  finding={finding}
+                  canOperate={canOperate}
+                  busy={busy}
+                  onQuickAction={(findingId, action) => void handleQuickAction(findingId, action)}
+                  onReopen={(findingId) => void handleReopen(findingId)}
+                  findingFeedback={findingFeedback}
+                />
+              ))}
+            </View>
+          ) : null}
+
+          {shortcutFindings.length > 0 ? (
+            <View layout={{ gap: 4 }}>
+              <Text fontSize={11} fontWeight="medium" color={theme.working}>
+                {m(msg("Shortcuts & workarounds"))}
+              </Text>
+              {shortcutFindings.map((finding) => (
+                <NitroCloudFindingRow
+                  key={`${activeReview.id}:${finding.id}`}
+                  review={activeReview}
+                  finding={finding}
+                  canOperate={canOperate}
+                  busy={busy}
+                  onQuickAction={(findingId, action) => void handleQuickAction(findingId, action)}
+                  onReopen={(findingId) => void handleReopen(findingId)}
+                  findingFeedback={findingFeedback}
+                />
+              ))}
+            </View>
+          ) : null}
+
+          {codeFindings.length > 0 ? (
+            <View layout={{ gap: 4 }}>
+              {hasSpecialFindings ? (
+                <Text fontSize={11} fontWeight="medium" color={theme.muted}>
+                  {m(msg("Code findings"))}
+                </Text>
+              ) : null}
+              {codeFindings.map((finding) => (
+                <NitroCloudFindingRow
+                  key={`${activeReview.id}:${finding.id}`}
+                  review={activeReview}
+                  finding={finding}
+                  canOperate={canOperate}
+                  busy={busy}
+                  onQuickAction={(findingId, action) => void handleQuickAction(findingId, action)}
+                  onReopen={(findingId) => void handleReopen(findingId)}
+                  findingFeedback={findingFeedback}
+                />
+              ))}
+            </View>
+          ) : null}
 
           {walkthroughSteps.length > 0 ? (
             <View layout={{ gap: 4, paddingTop: 4 }}>

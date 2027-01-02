@@ -10,12 +10,31 @@ import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import { DoAgentLoop } from "./doAgentLoop.ts";
 import { makeDoServerCoreRuntime } from "./doRuntime.ts";
+import {
+  type CloudDoTurnIntent,
+  type DoWsRpcContext,
+  dispatchCloudDoCommand,
+  ensureCloudWorkspaceProject,
+  executeCloudDoTurn,
+} from "./doWsRpc.ts";
 
 function makeStrictDoSql(): {
   readonly sql: DoSqlStorage;
   readonly transactionSync: <A>(fn: () => A) => A;
 } {
-  const db = new NodeSqlite.DatabaseSync(":memory:");
+  // The limits workerd sets on a Durable Object's database; Node's defaults are far higher.
+  const options: NodeSqlite.DatabaseSyncOptions & { readonly limits: Record<string, number> } = {
+    limits: {
+      sqlLength: 100_000,
+      column: 100,
+      exprDepth: 100,
+      compoundSelect: 5,
+      functionArg: 127,
+      likePatternLength: 50,
+      variableNumber: 100,
+    },
+  };
+  const db = new NodeSqlite.DatabaseSync(":memory:", options);
   let inTx = false;
   const sql: DoSqlStorage = {
     exec(query: string, ...bindings: ReadonlyArray<unknown>) {
@@ -90,6 +109,138 @@ describe("apps/server Cloudflare DO core runtime", () => {
       NodeAssert.equal(result.seq, 0);
       NodeAssert.equal(result.projectCount, 0);
       NodeAssert.equal(result.shellThreads, 0);
+    } finally {
+      await runtime.dispose();
+    }
+  });
+
+  it("runs a cloud thread's messages within Durable Object SQLite limits until the thread and its project are removed", async () => {
+    const { sql, transactionSync } = makeStrictDoSql();
+    const runtime = makeDoServerCoreRuntime({ sql, transactionSync });
+    const turns: Array<CloudDoTurnIntent> = [];
+    const aborted: Array<string | undefined> = [];
+    const lifecycle: Array<string> = [];
+    const ctx: DoWsRpcContext = {
+      environmentId: "env-cloud",
+      label: "Cloud",
+      runtime,
+      agentLoop: new DoAgentLoop({
+        sql,
+        scheduleAlarm: async () => {},
+        getApiKey: () => undefined,
+        getVm: () => Promise.reject(new Error("This turn needs no VM.")),
+      }),
+      enqueueDurableTurn: (intent) => turns.push(intent),
+      abortRun: async (_threadId, runId) => {
+        aborted.push(runId);
+        return true;
+      },
+      onThreadLifecycle: (event) => lifecycle.push(event.status),
+      runTurn: async (input) => {
+        await input.onToolExecution?.({
+          id: "tool-1",
+          name: "bash",
+          input: "ls",
+          output: "README.md",
+          status: "completed",
+        });
+        return { text: "Done." };
+      },
+    };
+    try {
+      await dispatchCloudDoCommand(ctx, {
+        type: "project.create",
+        commandId: "cmd-project",
+        projectId: "project-1",
+        title: "Project",
+        workspaceRoot: "/home/agent/workspace",
+      });
+      await dispatchCloudDoCommand(ctx, {
+        type: "thread.create",
+        commandId: "cmd-thread",
+        threadId: "thread-1",
+        projectId: "project-1",
+      });
+      await dispatchCloudDoCommand(ctx, {
+        type: "message.dispatch",
+        commandId: "cmd-message",
+        threadId: "thread-1",
+        text: "list recent changes",
+      });
+      NodeAssert.equal(turns.length, 1);
+      await executeCloudDoTurn(ctx, turns[0]!);
+
+      const projection = await runtime.runPromise(
+        Effect.gen(function* () {
+          const projections = yield* ProjectionStore.ProjectionStoreV2;
+          return yield* projections.getThreadProjection(turns[0]!.threadId);
+        }),
+      );
+      NodeAssert.deepEqual(
+        projection.runs.map((run) => run.status),
+        ["completed"],
+      );
+      NodeAssert.deepEqual(
+        projection.messages.map((message) => [message.role, message.text]),
+        [
+          ["user", "list recent changes"],
+          ["assistant", "Done."],
+        ],
+      );
+
+      // A running and a waiting turn end with their thread, and what the running one still says does not count.
+      const send = (commandId: string) =>
+        dispatchCloudDoCommand(ctx, {
+          type: "message.dispatch",
+          commandId,
+          threadId: "thread-1",
+          text: "go on",
+        });
+      await send("cmd-running");
+      await send("cmd-waiting");
+      const [, running, waiting] = turns;
+      lifecycle.length = 0;
+      await dispatchCloudDoCommand(ctx, {
+        type: "thread.delete",
+        commandId: "cmd-delete-thread",
+        threadId: "thread-1",
+      });
+      await executeCloudDoTurn(ctx, running!);
+      NodeAssert.deepEqual(aborted, [waiting!.runId, running!.runId]);
+      NodeAssert.deepEqual(lifecycle, ["deleted"]);
+      const deleted = await runtime.runPromise(
+        Effect.gen(function* () {
+          const projections = yield* ProjectionStore.ProjectionStoreV2;
+          return yield* projections.getThreadProjection(turns[0]!.threadId);
+        }),
+      );
+      NodeAssert.deepEqual(
+        deleted.runs.map((run) => run.status),
+        ["completed", "interrupted", "interrupted"],
+      );
+      await NodeAssert.rejects(send("cmd-late"), /was deleted/);
+
+      const removeProject = (projectId: string) =>
+        dispatchCloudDoCommand(ctx, {
+          type: "project.delete",
+          commandId: `cmd-delete-${projectId}`,
+          projectId,
+        });
+      await removeProject("project-1");
+      await NodeAssert.rejects(
+        dispatchCloudDoCommand(ctx, {
+          type: "thread.create",
+          commandId: "cmd-late-thread",
+          threadId: "thread-2",
+          projectId: "project-1",
+        }),
+        /was removed/,
+      );
+      // Threads without a project get one, however often that was removed.
+      const first = await ensureCloudWorkspaceProject(ctx);
+      NodeAssert.equal(await ensureCloudWorkspaceProject(ctx), first);
+      await removeProject(first);
+      NodeAssert.notEqual(await ensureCloudWorkspaceProject(ctx), first);
     } finally {
       await runtime.dispose();
     }

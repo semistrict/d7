@@ -1,3 +1,4 @@
+import { formatWorkstreamMarkdownLink } from "@t3tools/client-runtime/dockyard-references";
 import { isTaskBlocked } from "@t3tools/contracts/workstreams";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
@@ -79,7 +80,7 @@ export function buildTaskHandoffPrompt(
   const contextLines: string[] = [
     `- Workstream: ${task.workstreamTitle} (${task.workstreamId})`,
     `- Task ID: ${item.id}`,
-    `- Manage task status: use \`d7_task_action\` with \`workstreamId: "${task.workstreamId}"\` and \`itemId: "${item.id}"\` to mark it complete when done or release it if you are not continuing.`,
+    `- Manage task status: in \`d7_transact\`, call \`d7.tasks.get("${item.id}").complete()\` when done, or \`release()\` if you are not continuing.`,
   ];
   if (item.priority) {
     contextLines.push(`- Priority: ${item.priority}`);
@@ -257,6 +258,13 @@ export function useBeginWorkstreamTask() {
           type: "error",
           title: gt`Could not file task`,
           description: fileResult.error,
+          data: {
+            about: formatWorkstreamMarkdownLink({
+              workstreamId: task.workstreamId,
+              itemId: task.item.id,
+              title: task.item.title,
+            }),
+          },
         });
         return false;
       }
@@ -320,6 +328,13 @@ export function useBeginWorkstreamTask() {
         type: "info",
         title: gt`No connected environment available`,
         description: gt`Open Dockyard 7 on a connected computer to start a thread for this task.`,
+        data: {
+          about: formatWorkstreamMarkdownLink({
+            workstreamId: activeTask.workstreamId,
+            itemId: activeTask.item.id,
+            title: activeTask.item.title,
+          }),
+        },
       });
       return false;
     }
@@ -347,6 +362,13 @@ export function useBeginWorkstreamTask() {
         type: "warning",
         title: gt`Could not open thread composer`,
         description: gt`Try opening a new thread and pasting the task details manually.`,
+        data: {
+          about: formatWorkstreamMarkdownLink({
+            workstreamId: activeTask.workstreamId,
+            itemId: activeTask.item.id,
+            title: activeTask.item.title,
+          }),
+        },
       });
       return false;
     }

@@ -1,3 +1,4 @@
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import {
   isAtomCommandInterrupted,
@@ -5,9 +6,8 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import {
-  buildQuestionSubmissionAnswers,
+  deriveUserQuestionStepProgress,
   formatUserQuestionSelectionSummary,
-  haveQuestionAnswersChanged,
   initialQuestionCustomText,
   initialQuestionSelections,
   isQuestionSelectionComplete,
@@ -39,8 +39,15 @@ import { T3UIKit } from "app-t3uikit";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import { msg, part, plural } from "gt-i18n";
-import { useState } from "react";
-import { renderRoot, Text, TextInput, View, ViewController } from "nitro-ui-renderer";
+import { useEffect, useRef, useState } from "react";
+import {
+  renderRoot,
+  Text,
+  TextInput,
+  type TextInputRef,
+  View,
+  ViewController,
+} from "nitro-ui-renderer";
 
 import { m as mNow, useMessages } from "../../i18n/messages.ts";
 import { orchestrationDispatchCommand } from "../../state/orchestration.ts";
@@ -48,7 +55,7 @@ import { appAtomRegistry } from "../../state/registry.ts";
 import { serverEnvironment, useEnvironmentScope } from "../../state/server.ts";
 import { Button } from "../../ui/Button.tsx";
 import { Icon } from "../../ui/Icon.tsx";
-import { Pressable } from "../../ui/Pressable.tsx";
+import { Pressable, useTouchStart } from "../../ui/Pressable.tsx";
 import { ScrollPage } from "../../ui/ScrollPage.tsx";
 import { colorWithAlpha, useTheme } from "../../ui/theme.ts";
 import { alert } from "../../ui/uikit.ts";
@@ -202,6 +209,7 @@ function cardTitle(
 }
 
 export function NitroAnsweredQuestionEntries(props: {
+  readonly threadRef: ScopedThreadRef;
   readonly entries: ReadonlyArray<AnsweredQuestionEntry>;
 }) {
   const theme = useTheme();
@@ -238,9 +246,7 @@ export function NitroAnsweredQuestionEntries(props: {
               </View>
             ) : null}
             {entry.question ? (
-              <Text fontSize={13} lineHeight={18} color={theme.muted}>
-                {entry.question}
-              </Text>
+              <MessageMarkdown threadRef={props.threadRef} text={entry.question} />
             ) : null}
             {previousText ? (
               <Text fontSize={12} color={theme.secondary}>
@@ -285,15 +291,9 @@ export function NitroAnsweredQuestionEntries(props: {
                     cornerRadius: 1,
                   }}
                 />
-                <Text
-                  fontSize={15}
-                  lineHeight={21}
-                  fontWeight="medium"
-                  color={theme.foreground}
-                  layout={{ flex: 1, minWidth: 0 }}
-                >
-                  {customText || fallbackText}
-                </Text>
+                <View layout={{ flex: 1, minWidth: 0 }}>
+                  <MessageMarkdown threadRef={props.threadRef} text={customText || fallbackText} />
+                </View>
               </View>
             ) : null}
             {entry.noneSelected ? (
@@ -412,7 +412,10 @@ export function NitroAnsweredQuestionCard(props: {
       </View>
       <View layout={{ height: 1 }} style={{ background: theme.borderSubtle }} />
       <View layout={{ padding: 14 }}>
-        <NitroAnsweredQuestionEntries entries={presentation.entries} />
+        <NitroAnsweredQuestionEntries
+          threadRef={{ environmentId: props.environmentId, threadId: props.threadId }}
+          entries={presentation.entries}
+        />
       </View>
     </View>
   );
@@ -450,6 +453,7 @@ function AnsweredQuestionSheetBody(props: { readonly target: ActiveSheetTarget }
   const record = target.kind === "record" ? (liveRecord ?? target.question) : null;
   const threadId = record ? record.threadId : target.kind === "native" ? target.threadId : null;
   const threadRef = threadId ? { environmentId, threadId } : null;
+  const closeSheet = () => dismissSheet(target.session);
   const questions = record ? record.questions : target.kind === "native" ? target.questions : [];
   const baselineAnswers = record
     ? (record.answer?.answers ?? record.assumption?.selections)
@@ -458,6 +462,8 @@ function AnsweredQuestionSheetBody(props: { readonly target: ActiveSheetTarget }
       : undefined;
   const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
 
+  const autoAdvanceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const otherInputRef = useRef<TextInputRef | null>(null);
   const [activeIndex, setActiveIndex] = useState(0);
   const [selectedByQuestionId, setSelectedByQuestionId] = useState<
     Record<string, ReadonlyArray<string>>
@@ -468,37 +474,69 @@ function AnsweredQuestionSheetBody(props: { readonly target: ActiveSheetTarget }
   const [customTextRevision, setCustomTextRevision] = useState(0);
   const [submitting, setSubmitting] = useState(false);
 
-  const boundedIndex = Math.min(activeIndex, Math.max(questions.length - 1, 0));
-  const activeQuestion = questions[boundedIndex];
   const status: UserQuestionRecord["status"] = record ? record.status : "answered";
-  const isOpenOrAssumed =
-    status === "pending" ||
-    status === "awaiting_user" ||
-    status === "unanswered" ||
-    status === "assumed";
+  const isOpenUnanswered =
+    status === "pending" || status === "awaiting_user" || status === "unanswered";
+  const isOpenOrAssumed = isOpenUnanswered || status === "assumed";
   const isEditable = isOpenOrAssumed || status === "accepted" || status === "answered";
+  const inputsDisabled = !isEditable || !canOperate || submitting;
 
-  const activeSelected = activeQuestion ? (selectedByQuestionId[activeQuestion.id] ?? []) : [];
-  const activeCustomText = activeQuestion ? (customTextByQuestionId[activeQuestion.id] ?? "") : "";
   const previousAnswersSource = record
     ? record.answer?.answers
     : target.kind === "native"
       ? target.currentAnswers
       : undefined;
-  const submissionAnswers = buildQuestionSubmissionAnswers(
+  const progress = deriveUserQuestionStepProgress({
     questions,
     selectedByQuestionId,
     customTextByQuestionId,
-    previousAnswersSource,
-  );
-  const answersChanged = haveQuestionAnswersChanged(
-    questions,
-    previousAnswersSource,
-    submissionAnswers,
-  );
+    activeIndex,
+    baselineAnswers: previousAnswersSource,
+  });
+  const activeQuestion = progress.activeQuestion;
+  const activeSelected = activeQuestion ? (selectedByQuestionId[activeQuestion.id] ?? []) : [];
+  const activeCustomText = activeQuestion ? (customTextByQuestionId[activeQuestion.id] ?? "") : "";
+  const { submissionAnswers, answersChanged, isLastQuestion, canAdvance } = progress;
+
+  const clearAutoAdvance = () => {
+    if (autoAdvanceTimerRef.current !== null) {
+      clearTimeout(autoAdvanceTimerRef.current);
+      autoAdvanceTimerRef.current = null;
+    }
+  };
+  const otherTouchRecognizers = useTouchStart(clearAutoAdvance);
+
+  useEffect(() => {
+    const clear = () => {
+      if (autoAdvanceTimerRef.current !== null) {
+        clearTimeout(autoAdvanceTimerRef.current);
+        autoAdvanceTimerRef.current = null;
+      }
+    };
+    if (inputsDisabled || activeQuestion?.id === undefined) clear();
+    return clear;
+  }, [activeQuestion?.id, inputsDisabled]);
+
+  const handleSelectQuestionIndex = (nextIndex: number) => {
+    clearAutoAdvance();
+    setActiveIndex(Math.min(Math.max(nextIndex, 0), Math.max(questions.length - 1, 0)));
+  };
+
+  const handleAdvanceQuestion = () => {
+    clearAutoAdvance();
+    if (!canAdvance || isLastQuestion) return;
+    setActiveIndex(progress.questionIndex + 1);
+  };
+
+  const handlePreviousQuestion = () => {
+    clearAutoAdvance();
+    if (progress.questionIndex <= 0) return;
+    setActiveIndex(progress.questionIndex - 1);
+  };
 
   const handleToggleOption = (question: OrchestrationV2UserInputQuestion, optionValue: string) => {
-    if (!isEditable || !canOperate || submitting) return;
+    if (inputsDisabled) return;
+    clearAutoAdvance();
     setSelectedByQuestionId((existing) => {
       const current = existing[question.id] ?? [];
       if (question.multiSelect) {
@@ -512,6 +550,28 @@ function AnsweredQuestionSheetBody(props: { readonly target: ActiveSheetTarget }
     if (!question.multiSelect) {
       setCustomTextByQuestionId((existing) => ({ ...existing, [question.id]: "" }));
       setCustomTextRevision((rev) => rev + 1);
+      if (isOpenUnanswered && !isLastQuestion) {
+        const nextIndex = progress.questionIndex + 1;
+        autoAdvanceTimerRef.current = setTimeout(() => {
+          autoAdvanceTimerRef.current = null;
+          setActiveIndex(nextIndex);
+        }, 200);
+      }
+    }
+  };
+
+  const handleChangeCustomText = (
+    question: OrchestrationV2UserInputQuestion,
+    nextValue: string,
+  ) => {
+    if (inputsDisabled) return;
+    clearAutoAdvance();
+    setCustomTextByQuestionId((existing) => ({
+      ...existing,
+      [question.id]: nextValue,
+    }));
+    if (!question.multiSelect && nextValue.trim().length > 0) {
+      setSelectedByQuestionId((existing) => ({ ...existing, [question.id]: [] }));
     }
   };
 
@@ -651,23 +711,37 @@ function AnsweredQuestionSheetBody(props: { readonly target: ActiveSheetTarget }
       <View layout={{ padding: 16, gap: 16 }}>
         <View
           layout={{
-            alignSelf: "flex-start",
-            paddingLeft: 10,
-            paddingRight: 10,
-            paddingTop: 4,
-            paddingBottom: 4,
+            flexDirection: "row",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 8,
           }}
-          style={{ background: theme.subtleStrong, cornerRadius: 999 }}
         >
-          <Text fontSize={12} fontWeight="medium" color={theme.foreground}>
-            {statusLabel(status, m)}
-          </Text>
+          <View
+            layout={{
+              alignSelf: "flex-start",
+              paddingLeft: 10,
+              paddingRight: 10,
+              paddingTop: 4,
+              paddingBottom: 4,
+            }}
+            style={{ background: theme.subtleStrong, cornerRadius: 999 }}
+          >
+            <Text fontSize={12} fontWeight="medium" color={theme.foreground}>
+              {statusLabel(status, m)}
+            </Text>
+          </View>
+          {questions.length > 1 ? (
+            <Text fontSize={12} fontWeight="medium" color={theme.muted}>
+              {`${progress.questionIndex + 1}/${questions.length}`}
+            </Text>
+          ) : null}
         </View>
 
         {questions.length > 1 ? (
           <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
             {questions.map((question, index) => {
-              const isActive = index === boundedIndex;
+              const isActive = index === progress.questionIndex;
               const hasSelection = isQuestionSelectionComplete(
                 question,
                 selectedByQuestionId[question.id],
@@ -677,7 +751,7 @@ function AnsweredQuestionSheetBody(props: { readonly target: ActiveSheetTarget }
               return (
                 <Pressable
                   key={question.id}
-                  onPress={() => setActiveIndex(index)}
+                  onPress={() => handleSelectQuestionIndex(index)}
                   layout={{
                     flexDirection: "row",
                     alignItems: "center",
@@ -725,9 +799,17 @@ function AnsweredQuestionSheetBody(props: { readonly target: ActiveSheetTarget }
               {m(msg("Agent is waiting for your answer"))}
             </Text>
             {record.waitingReason ? (
-              <Text fontSize={12} color={theme.muted}>
-                {record.waitingReason}
-              </Text>
+              threadRef ? (
+                <MessageMarkdown
+                  threadRef={threadRef}
+                  onOpenLink={closeSheet}
+                  text={record.waitingReason}
+                />
+              ) : (
+                <Text fontSize={12} color={theme.muted}>
+                  {record.waitingReason}
+                </Text>
+              )
             ) : null}
           </View>
         ) : null}
@@ -751,20 +833,40 @@ function AnsweredQuestionSheetBody(props: { readonly target: ActiveSheetTarget }
                 ) || m(msg("Custom assumption"))}
               </Text>
             ) : null}
-            <Text fontSize={12} color={theme.muted}>
-              {record.assumption.reasoning}
-            </Text>
+            {threadRef ? (
+              <MessageMarkdown
+                threadRef={threadRef}
+                onOpenLink={closeSheet}
+                text={record.assumption.reasoning}
+              />
+            ) : (
+              <Text fontSize={12} color={theme.muted}>
+                {record.assumption.reasoning}
+              </Text>
+            )}
           </View>
         ) : null}
 
         {activeQuestion ? (
           <View layout={{ gap: 12 }}>
-            <Text fontSize={16} lineHeight={22} fontWeight="bold" color={theme.foreground}>
-              {activeQuestion.question}
-            </Text>
+            {threadRef ? (
+              <MessageMarkdown
+                threadRef={threadRef}
+                onOpenLink={closeSheet}
+                text={activeQuestion.question}
+              />
+            ) : (
+              <Text fontSize={16} lineHeight={22} fontWeight="bold" color={theme.foreground}>
+                {activeQuestion.question}
+              </Text>
+            )}
             {activeQuestion.body ? (
               threadRef ? (
-                <MessageMarkdown threadRef={threadRef} text={activeQuestion.body} />
+                <MessageMarkdown
+                  threadRef={threadRef}
+                  onOpenLink={closeSheet}
+                  text={activeQuestion.body}
+                />
               ) : (
                 <Text fontSize={14} lineHeight={20} color={theme.muted}>
                   {activeQuestion.body}
@@ -908,7 +1010,11 @@ function AnsweredQuestionSheetBody(props: { readonly target: ActiveSheetTarget }
                           }}
                         >
                           {threadRef ? (
-                            <MessageMarkdown threadRef={threadRef} text={option.preview} />
+                            <MessageMarkdown
+                              threadRef={threadRef}
+                              onOpenLink={closeSheet}
+                              text={option.preview}
+                            />
                           ) : (
                             <Text fontSize={12} lineHeight={17} color={theme.muted}>
                               {option.preview}
@@ -920,117 +1026,245 @@ function AnsweredQuestionSheetBody(props: { readonly target: ActiveSheetTarget }
                   </Pressable>
                 );
               })}
-            </View>
-
-            {activeQuestion.allowCustomAnswer !== false && isEditable && canOperate ? (
-              <View layout={{ gap: 6 }}>
-                <Text fontSize={12} fontWeight="medium" color={theme.muted}>
-                  {m(msg("Other (custom answer)"))}
-                </Text>
-                <TextInput
-                  key={`${activeQuestion.id}:${customTextRevision}`}
-                  placeholder={
-                    activeQuestion.multiSelect
-                      ? m(msg("Add a custom answer or extra guidance…"))
-                      : m(msg("Type a custom answer or extra guidance…"))
-                  }
-                  defaultValue={activeCustomText}
-                  onTextChanged={(change) =>
-                    setCustomTextByQuestionId((existing) => ({
-                      ...existing,
-                      [activeQuestion.id]: change.text,
-                    }))
-                  }
-                  onBeforeTextChange={(edit) => (!submitting ? edit.proposedText : edit.text)}
+              {activeQuestion.allowCustomAnswer !== false && isEditable && canOperate ? (
+                (() => {
+                  const otherSelected = activeCustomText.trim().length > 0;
+                  const hasOptions = activeQuestion.options.length > 0;
+                  const otherPlaceholder = !hasOptions
+                    ? m(msg("Type your answer"))
+                    : activeQuestion.multiSelect
+                      ? m(msg("Other: add your own answer…"))
+                      : m(msg("Other: type your own answer…"));
+                  return (
+                    <View gestureRecognizers={otherTouchRecognizers}>
+                      <Pressable
+                        onPress={() => {
+                          clearAutoAdvance();
+                          otherInputRef.current?.focus();
+                        }}
+                        layout={{
+                          flexDirection: "row",
+                          alignItems: "flex-start",
+                          gap: 10,
+                          padding: 12,
+                          borderWidth: 1,
+                        }}
+                        style={{
+                          background: otherSelected
+                            ? colorWithAlpha(theme.primaryText, 0.12)
+                            : theme.cardAlt,
+                          borderColor: otherSelected
+                            ? colorWithAlpha(theme.primaryText, 0.45)
+                            : theme.border,
+                          cornerRadius: 14,
+                        }}
+                      >
+                        {hasOptions ? (
+                          <View layout={{ paddingTop: 2 }}>
+                            <Icon
+                              name={
+                                activeQuestion.multiSelect
+                                  ? otherSelected
+                                    ? "checkmark.square.fill"
+                                    : "square"
+                                  : otherSelected
+                                    ? "checkmark.circle.fill"
+                                    : "circle"
+                              }
+                              size={16}
+                              color={otherSelected ? theme.primaryText : theme.iconSubtle}
+                            />
+                          </View>
+                        ) : null}
+                        <TextInput
+                          ref={otherInputRef}
+                          key={`${activeQuestion.id}:${customTextRevision}`}
+                          multiline
+                          placeholder={otherPlaceholder}
+                          defaultValue={activeCustomText}
+                          onTextChanged={(change) =>
+                            handleChangeCustomText(activeQuestion, change.text)
+                          }
+                          onBeforeTextChange={(edit) =>
+                            !submitting ? edit.proposedText : edit.text
+                          }
+                          layout={{ flex: 1, minHeight: 22 }}
+                        />
+                      </Pressable>
+                    </View>
+                  );
+                })()
+              ) : activeQuestion.allowCustomAnswer !== false &&
+                activeCustomText.trim().length > 0 ? (
+                <View
                   layout={{
-                    minHeight: 52,
-                    paddingLeft: 14,
-                    paddingRight: 14,
-                    paddingTop: 10,
-                    paddingBottom: 10,
+                    flexDirection: "row",
+                    alignItems: "flex-start",
+                    gap: 10,
+                    padding: 12,
                     borderWidth: 1,
                   }}
                   style={{
-                    background: theme.inputBackground,
+                    background: colorWithAlpha(theme.primaryText, 0.12),
+                    borderColor: colorWithAlpha(theme.primaryText, 0.45),
                     cornerRadius: 14,
-                    borderColor: theme.inputBorder,
-                  }}
-                />
-              </View>
-            ) : activeQuestion.allowCustomAnswer !== false && activeCustomText.trim().length > 0 ? (
-              <View layout={{ gap: 6 }}>
-                <Text fontSize={12} fontWeight="medium" color={theme.muted}>
-                  {m(msg("Other (custom answer)"))}
-                </Text>
-                <View
-                  layout={{ padding: 12, borderWidth: 1 }}
-                  style={{
-                    background: theme.cardAlt,
-                    cornerRadius: 14,
-                    borderColor: theme.border,
                   }}
                 >
-                  <Text fontSize={14} lineHeight={20} color={theme.foreground}>
+                  {activeQuestion.options.length > 0 ? (
+                    <View layout={{ paddingTop: 2 }}>
+                      <Icon
+                        name={
+                          activeQuestion.multiSelect
+                            ? "checkmark.square.fill"
+                            : "checkmark.circle.fill"
+                        }
+                        size={16}
+                        color={theme.primaryText}
+                      />
+                    </View>
+                  ) : null}
+                  <Text fontSize={14} lineHeight={20} color={theme.foreground} layout={{ flex: 1 }}>
                     {activeCustomText}
                   </Text>
                 </View>
-              </View>
-            ) : null}
+              ) : null}
+            </View>
           </View>
         ) : null}
 
         <View layout={{ gap: 8, paddingTop: 4 }}>
-          {isOpenOrAssumed && record !== null ? (
-            <>
-              <Button
-                tone="primary"
-                label={
-                  record.status === "assumed"
-                    ? m(msg("Override & send to thread"))
-                    : m(msg("Submit answer"))
-                }
-                disabled={submitting || !canOperate || submissionAnswers === null}
-                onPress={() => void handleSubmit()}
-              />
-              {record.status === "assumed" ? (
-                <Button
-                  tone="secondary"
-                  label={m(msg("Accept assumption"))}
-                  disabled={submitting || !canOperate}
-                  onPress={() => void handleAcceptAssumption()}
-                />
-              ) : null}
-              <Button
-                tone="text"
-                label={m(msg("Dismiss"))}
-                disabled={submitting || !canOperate}
-                onPress={() => void handleDismiss()}
-              />
-            </>
-          ) : (
-            <>
-              {isEditable && submissionAnswers !== null ? (
-                <Button
-                  tone="primary"
-                  label={
-                    status === "accepted"
-                      ? m(msg("Override & send to thread"))
-                      : m(msg("Send updated answer"))
-                  }
-                  disabled={submitting || !canOperate || (status === "answered" && !answersChanged)}
-                  onPress={() => void handleSubmit()}
-                />
-              ) : null}
-              {record !== null ? (
-                <Button
-                  tone="secondary"
-                  label={m(msg("Reopen"))}
-                  disabled={submitting || !canOperate}
-                  onPress={() => void handleReopen()}
-                />
-              ) : null}
-            </>
-          )}
+          {(() => {
+            const canGoPrevious = questions.length > 1 && progress.questionIndex > 0;
+            const primaryStepsNext =
+              questions.length > 1 &&
+              !isLastQuestion &&
+              (isOpenUnanswered || submissionAnswers === null);
+            const submitDisabled =
+              submitting ||
+              !canOperate ||
+              submissionAnswers === null ||
+              (status === "answered" && !answersChanged);
+            const submitLabel =
+              record?.status === "assumed" || status === "accepted"
+                ? m(msg("Override & send to thread"))
+                : !isOpenOrAssumed
+                  ? m(msg("Send updated answer"))
+                  : questions.length > 1
+                    ? m(msg("Submit answers"))
+                    : m(msg("Submit answer"));
+
+            if (isOpenOrAssumed && record !== null) {
+              return (
+                <>
+                  <View layout={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                    {canGoPrevious ? (
+                      <Button
+                        tone="secondary"
+                        label={m(msg("Previous"))}
+                        disabled={submitting}
+                        onPress={handlePreviousQuestion}
+                      />
+                    ) : null}
+                    <View layout={{ flex: 1 }}>
+                      {primaryStepsNext ? (
+                        <Button
+                          tone="primary"
+                          fullWidth
+                          label={m(msg("Next question"))}
+                          disabled={submitting || !canOperate || !canAdvance}
+                          onPress={handleAdvanceQuestion}
+                        />
+                      ) : (
+                        <Button
+                          tone="primary"
+                          fullWidth
+                          label={submitLabel}
+                          disabled={submitDisabled}
+                          onPress={() => void handleSubmit()}
+                        />
+                      )}
+                    </View>
+                  </View>
+                  {!primaryStepsNext && questions.length > 1 && !isLastQuestion ? (
+                    <Button
+                      tone="secondary"
+                      label={m(msg("Next question"))}
+                      disabled={submitting || !canAdvance}
+                      onPress={handleAdvanceQuestion}
+                    />
+                  ) : null}
+                  {record.status === "assumed" ? (
+                    <Button
+                      tone="secondary"
+                      label={m(msg("Accept assumption"))}
+                      disabled={submitting || !canOperate}
+                      onPress={() => void handleAcceptAssumption()}
+                    />
+                  ) : null}
+                  <Button
+                    tone="text"
+                    label={m(msg("Dismiss"))}
+                    disabled={submitting || !canOperate}
+                    onPress={() => void handleDismiss()}
+                  />
+                </>
+              );
+            }
+
+            return (
+              <>
+                {isEditable ? (
+                  <View layout={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                    {canGoPrevious ? (
+                      <Button
+                        tone="secondary"
+                        label={m(msg("Previous"))}
+                        disabled={submitting}
+                        onPress={handlePreviousQuestion}
+                      />
+                    ) : null}
+                    {primaryStepsNext ? (
+                      <View layout={{ flex: 1 }}>
+                        <Button
+                          tone="primary"
+                          fullWidth
+                          label={m(msg("Next question"))}
+                          disabled={submitting || !canOperate || !canAdvance}
+                          onPress={handleAdvanceQuestion}
+                        />
+                      </View>
+                    ) : submissionAnswers !== null ? (
+                      <View layout={{ flex: 1 }}>
+                        <Button
+                          tone="primary"
+                          fullWidth
+                          label={submitLabel}
+                          disabled={submitDisabled}
+                          onPress={() => void handleSubmit()}
+                        />
+                      </View>
+                    ) : null}
+                  </View>
+                ) : null}
+                {isEditable && !primaryStepsNext && questions.length > 1 && !isLastQuestion ? (
+                  <Button
+                    tone="secondary"
+                    label={m(msg("Next question"))}
+                    disabled={submitting || !canAdvance}
+                    onPress={handleAdvanceQuestion}
+                  />
+                ) : null}
+                {record !== null ? (
+                  <Button
+                    tone="secondary"
+                    label={m(msg("Reopen"))}
+                    disabled={submitting || !canOperate}
+                    onPress={() => void handleReopen()}
+                  />
+                ) : null}
+              </>
+            );
+          })()}
         </View>
       </View>
     </ScrollPage>

@@ -1,3 +1,4 @@
+import { RichText } from "../RichText";
 import { TimelinePendingApprovalRow } from "./TimelinePendingApprovalRow";
 import { workEntryIconName } from "@t3tools/client-runtime/work-log/entry-icon";
 import { WorkLogDetails, WorkLogRow } from "./WorkLog";
@@ -75,6 +76,7 @@ import { textDirection } from "~/textDirection";
 import type { MessageResolver } from "~/i18n/messages";
 import { formatUpcomingTimestamp } from "../../timestampFormat";
 import { FetchedToolOutput, TurnItemDetailStatus, V2ItemInspector } from "./V2ItemInspector";
+import { ThreadLink } from "../entityLinks/EntityLink";
 import { ThreadNameLink } from "./ThreadNameLink";
 import { SubagentNotificationLink } from "./V2LifecycleRow";
 import {
@@ -219,10 +221,11 @@ export function ThreadReadLabel({
       }}
     />
   ) : (
-    <Link
+    <ThreadLink
       {...linkProps}
-      to="/$environmentId/$threadId"
-      params={{ environmentId: label.environmentId, threadId: label.threadId }}
+      environmentId={label.environmentId}
+      threadId={label.threadId}
+      title={label.title}
     />
   );
   return (
@@ -559,9 +562,11 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
         }
       >
         {!warning ? (
-          <p className="ms-7.5 whitespace-pre-wrap break-words py-1 text-sm leading-relaxed text-foreground/80">
-            {item.failure.message}
-          </p>
+          <RichText
+            text={item.failure.message}
+            literal
+            className="ms-7.5 py-1 text-sm leading-relaxed text-foreground/80"
+          />
         ) : null}
         {verificationUrl !== undefined ? (
           <div className="ms-7.5 pb-1">

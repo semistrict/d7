@@ -13,8 +13,13 @@ export interface LinuxVmDoExecOptions {
   readonly piRunId?: string;
   readonly cwd?: string;
   readonly env?: Record<string, string>;
+  /** In ms. Then the program is killed, with everything it started. */
   readonly timeout?: number;
   readonly input?: string | Uint8Array;
+  /** Kills the program, with everything it started. */
+  readonly signal?: AbortSignal;
+  /** For git's requests to github.com while the command runs. The guest does not see the token. */
+  readonly githubToken?: (repository: string) => Promise<string | null>;
 }
 
 export interface LinuxVmDoExecResult {
@@ -30,27 +35,6 @@ export interface LinuxVmDoReadFileResult {
   readonly contentBase64?: string;
   readonly sizeBytes?: number;
   readonly truncated?: boolean;
-}
-
-export interface LinuxVmDoMaterializeGitHubInput {
-  readonly owner: string;
-  readonly repo: string;
-  readonly ref?: string;
-  readonly destinationPath: string;
-  readonly token?: string | null;
-  readonly apiBaseUrl?: string;
-  readonly maxFiles?: number;
-  readonly maxTotalBytes?: number;
-  readonly maxCompressedBytes?: number;
-  readonly maxUncompressedTarBytes?: number;
-}
-
-export interface LinuxVmDoMaterializeGitHubResult {
-  readonly status: "complete" | "partial" | "skipped_too_large";
-  readonly fileCount: number;
-  readonly byteCount: number;
-  readonly skippedFiles: number;
-  readonly detail?: string;
 }
 
 export interface LinuxVmDoStatus {
@@ -73,9 +57,6 @@ export interface LinuxVmDoStub {
   ): Promise<LinuxVmDoExecResult>;
   writeFile(path: string, contentBase64: string): Promise<void>;
   readFile(path: string, opts?: { readonly maxBytes?: number }): Promise<LinuxVmDoReadFileResult>;
-  materializeGitHubRepo(
-    input: LinuxVmDoMaterializeGitHubInput,
-  ): Promise<LinuxVmDoMaterializeGitHubResult>;
   flush(): Promise<void>;
   status(): Promise<LinuxVmDoStatus>;
   destroy(): Promise<void>;
@@ -90,6 +71,8 @@ export interface AppEnv {
   ASSETS?: Fetcher;
   AI?: Ai;
   BROWSER?: Fetcher;
+  /** Runs the code agents write for the organization's objects, each in a worker of its own. */
+  LOADER?: WorkerLoader;
 
   ORG_REGISTRY_DO: DurableObjectNamespace<OrgRegistryDO>;
   USER_REGISTRY_DO: DurableObjectNamespace<UserRegistryDO>;
@@ -132,7 +115,7 @@ export interface AppEnv {
   GEMINI_API_KEY?: string;
   GOOGLE_API_KEY?: string;
 
-  /** Enables invite-only waitlist gating when set to "true", "1", or "yes". */
+  /** Enables invite-only waitlist gating for new user signups when set to "true", "1", or "yes". */
   WAITLIST_ENABLED?: string;
   /** Comma/whitespace-separated Forge logins always allowed past the waitlist and granted app-admin access. */
   WAITLIST_ALLOWED_LOGINS?: string;

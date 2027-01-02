@@ -68,7 +68,11 @@ export function QuestionAnswerHistory(props: {
 
   return (
     <View className="ms-7 mt-1.5 gap-3 rounded-xl border border-border-subtle bg-card p-3">
-      <AnsweredQuestionEntriesList environmentId={props.environmentId} entries={mappedEntries} />
+      <AnsweredQuestionEntriesList
+        environmentId={props.environmentId}
+        threadId={props.threadId}
+        entries={mappedEntries}
+      />
       {dialogTarget !== null && questionContext !== null ? (
         <View className="border-t border-border-subtle pt-2.5">
           <Button

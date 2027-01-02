@@ -1,3 +1,4 @@
+import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import {
   joinableGroups,
   openThreadGroupDialog,
@@ -70,12 +71,13 @@ import { useRestartPersistentAgent } from "./useRestartPersistentAgent";
 import { useClientSettings } from "./useSettings";
 import { canTurnThreadIntoProject, useThreadActions } from "./useThreadActions";
 
-function failureToast(title: string, error: unknown, m: M) {
+function failureToast(title: string, error: unknown, m: M, threadRef?: ScopedThreadRef) {
   toastManager.add(
     stackedThreadToast({
       type: "error",
       title,
       description: thrownErrorMessage(error, m) ?? m(msg("An error occurred.")),
+      ...(threadRef ? { data: { about: formatThreadLink(threadRef) } } : {}),
     }),
   );
 }
@@ -230,6 +232,7 @@ export function useThreadActionMenu(input: {
           m(msg("Thread action unavailable")),
           new Error(m(msg("This connection cannot change threads."))),
           m,
+          threadRef,
         );
         return;
       }
@@ -247,7 +250,12 @@ export function useThreadActionMenu(input: {
         if (!preset || snoozeAndAdvance(threadRef, preset)) return;
         const result = await snoozeThread(threadRef, preset.snoozedUntil);
         if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-          failureToast(m(msg("Failed to snooze thread")), squashAtomCommandFailure(result), m);
+          failureToast(
+            m(msg("Failed to snooze thread")),
+            squashAtomCommandFailure(result),
+            m,
+            threadRef,
+          );
         }
         return;
       }
@@ -263,7 +271,7 @@ export function useThreadActionMenu(input: {
       ) => {
         const result = await run();
         if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-          failureToast(title, squashAtomCommandFailure(result), m);
+          failureToast(title, squashAtomCommandFailure(result), m, threadRef);
         }
       };
       switch (action) {
@@ -355,6 +363,7 @@ export function useThreadActionMenu(input: {
               }),
             ],
             m,
+            threadRef,
           );
           if (toast) toastManager.add(toast);
           return;
@@ -377,13 +386,14 @@ export function useThreadActionMenu(input: {
             toastManager.add({
               type: "success",
               title: m(msg("Project created")),
-              description: thread.title,
+              description: formatThreadLink(threadRef, thread.title),
             });
           } else if (!isAtomCommandInterrupted(result)) {
             failureToast(
               m(msg("Could not turn thread into a project")),
               squashAtomCommandFailure(result),
               m,
+              threadRef,
             );
           }
           return;
@@ -403,6 +413,7 @@ export function useThreadActionMenu(input: {
                 type: "error",
                 title: m(msg("Path unavailable")),
                 description: m(msg("This thread does not have a workspace path to copy.")),
+                data: { about: formatThreadLink(threadRef, thread.title) },
               }),
             );
             return;
@@ -443,6 +454,7 @@ export function useThreadActionMenu(input: {
                 : m(msg("Failed to archive thread")),
               squashAtomCommandFailure(result),
               m,
+              threadRef,
             );
           }
           return;
@@ -467,7 +479,12 @@ export function useThreadActionMenu(input: {
             // A missing thread means cleanup failed after deletion; deleteThread already toasted that failure.
             readThreadShell(threadRef) !== null
           ) {
-            failureToast(m(msg("Failed to delete thread")), squashAtomCommandFailure(deleted), m);
+            failureToast(
+              m(msg("Failed to delete thread")),
+              squashAtomCommandFailure(deleted),
+              m,
+              threadRef,
+            );
           }
           return;
         }
@@ -488,6 +505,7 @@ export function useThreadActionMenu(input: {
           m(msg("Thread actions unavailable")),
           new Error(m(msg("This thread has not loaded yet."))),
           m,
+          threadRef,
         );
         return;
       }

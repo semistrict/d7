@@ -25,12 +25,17 @@ import { describe, expect, it } from "vite-plus/test";
 import { v2Projection } from "./orchestrationV2TestFixtures.ts";
 import {
   canResumeThread,
+  collectEmptyWatchedGroups,
+  collectWatchedSelectEvents,
   deriveLatestThreadRun,
   deriveResumableRunId,
   deriveThreadActivityRun,
   deriveThreadRuntime,
+  formatMcpWatchArguments,
   formatSelectedEffort,
+  formatTimerRemaining,
   isBackgroundWorkStopPending,
+  presentPendingBackgroundWork,
   presentRunStop,
   threadRuntimeHasInterruptibleRun,
   deriveThreadPendingBackgroundTasks,
@@ -710,5 +715,60 @@ describe("usageLimitNoticeResetAt", () => {
         nowMs: Date.parse(now),
       }),
     ).toBe(expected);
+  });
+});
+
+describe("d7_select watch helpers", () => {
+  it("partitions Hotbed, timer, MCP event, and empty group watches and formats timer/MCP copy", () => {
+    const tasks = [
+      {
+        taskId: "thread-watch:mcp:hb-1",
+        kind: "monitor" as const,
+        description: "Hotbed · build-exploratio-hzm3",
+        awaited: true as const,
+      },
+      {
+        taskId: "thread-watch:mcp:tm-1",
+        kind: "monitor" as const,
+        description: "2027-01-01T09:05:00.000Z",
+        awaited: true as const,
+      },
+      {
+        taskId: "thread-watch:mcp:ev-1",
+        kind: "monitor" as const,
+        description: "sentry · new_issue",
+        awaited: true as const,
+      },
+      {
+        taskId: "thread-watch:group:grp-1",
+        kind: "monitor" as const,
+        description: "Watching group Release train",
+        awaited: true as const,
+      },
+    ];
+
+    const selected = collectWatchedSelectEvents(tasks);
+    expect(selected.hotbed).toHaveLength(1);
+    expect(selected.hotbed[0]?.commandId).toBe("build-exploratio-hzm3");
+    expect(selected.timers).toHaveLength(1);
+    expect(selected.timers[0]?.at).toBe("2027-01-01T09:05:00.000Z");
+    expect(selected.mcpEvents).toHaveLength(1);
+    expect(selected.mcpEvents[0]).toMatchObject({ server: "sentry", event: "new_issue" });
+
+    expect(collectEmptyWatchedGroups(tasks)).toEqual([
+      { taskId: "thread-watch:group:grp-1", groupId: "grp-1", name: "Release train" },
+    ]);
+
+    expect(
+      formatTimerRemaining("2027-01-01T09:05:00.000Z", Date.parse("2027-01-01T09:03:30.000Z")),
+    ).toBe("in 1m 30s");
+    expect(
+      formatTimerRemaining("2027-01-01T09:05:00.000Z", Date.parse("2027-01-01T09:06:00.000Z")),
+    ).toBe("Due now");
+    expect(formatMcpWatchArguments({ env: "prod", limit: 10 })).toBe("env=prod, limit=10");
+    expect(formatMcpWatchArguments({})).toBeNull();
+
+    const presented = presentPendingBackgroundWork([tasks[1]!]);
+    expect(presented?.title).toBe("Waiting · Timer · 2027-01-01T09:05:00.000Z");
   });
 });

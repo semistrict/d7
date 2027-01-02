@@ -20,6 +20,7 @@ import {
   OrchestrationV2DispatchCommandError,
   orchestrationV2RunWorkStartedAt,
   WORKSPACE_MISSING_ERROR_CODE,
+  type McpEventWatch,
   type OrchestrationV2NotificationSource,
   type OrchestrationV2PendingBackgroundTask,
   type OrchestrationV2ProviderGoal,
@@ -32,9 +33,15 @@ import type { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/
 import type { ServerProvider, ServerProviderModel } from "@t3tools/contracts/server";
 import {
   backgroundWorkHoldsCompletion,
+  classifyMcpEventWatchTask,
   derivePendingBackgroundWork,
+  isMcpEventWatchTask,
   isPullRequestWatchTask,
+  isThreadGroupWatchTask,
+  threadGroupWatchIdFromTask,
+  threadGroupWatchNameFromTask,
   watchedThreadsFromTask,
+  type WatchedSelectEvent,
 } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import {
   DEFAULT_VARIANT_CHOICE_ID,
@@ -45,7 +52,10 @@ import {
   withLegacyUltracodeEffort,
 } from "@t3tools/shared/model";
 import { unsentManualContinuationSource } from "@t3tools/shared/orchestrationV2ManualContinuation";
-import { formatDuration } from "@t3tools/shared/orchestrationTimingCopy";
+import {
+  formatDuration,
+  formatWholeSecondsDuration,
+} from "@t3tools/shared/orchestrationTimingCopy";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 
@@ -1060,6 +1070,133 @@ export function workstreamThreadStatusSummary(
   }
 }
 
+export type WatchedHotbedEntry = Extract<WatchedSelectEvent, { readonly kind: "hotbed" }>;
+export type WatchedTimerEntry = Extract<WatchedSelectEvent, { readonly kind: "timer" }>;
+export type WatchedMcpEventEntry = Extract<WatchedSelectEvent, { readonly kind: "mcp" }>;
+
+export interface WatchedSelectEvents {
+  readonly hotbed: ReadonlyArray<WatchedHotbedEntry>;
+  readonly timers: ReadonlyArray<WatchedTimerEntry>;
+  readonly mcpEvents: ReadonlyArray<WatchedMcpEventEntry>;
+}
+
+/** Partitions `d7_select` Hotbed, timer, and MCP event watch tasks for background work details. */
+export function collectWatchedSelectEvents(
+  tasks: ReadonlyArray<OrchestrationV2PendingBackgroundTask>,
+  mcpEventWatches?: ReadonlyArray<McpEventWatch> | undefined,
+): WatchedSelectEvents {
+  const hotbed: Array<WatchedHotbedEntry> = [];
+  const timers: Array<WatchedTimerEntry> = [];
+  const mcpEvents: Array<WatchedMcpEventEntry> = [];
+  for (const task of tasks) {
+    if (!isMcpEventWatchTask(task)) continue;
+    const classified = classifyMcpEventWatchTask(task, mcpEventWatches);
+    if (classified === null) continue;
+    switch (classified.kind) {
+      case "hotbed":
+        hotbed.push(classified);
+        break;
+      case "timer":
+        timers.push(classified);
+        break;
+      case "mcp":
+        mcpEvents.push(classified);
+        break;
+    }
+  }
+  return { hotbed, timers, mcpEvents };
+}
+
+export interface WatchedGroupEntry {
+  readonly taskId: string;
+  readonly groupId: string;
+  readonly name: string | null;
+}
+
+/** Group watches with no observed threads yet, which `collectWatchedThreads` omits. */
+export function collectEmptyWatchedGroups(
+  tasks: ReadonlyArray<OrchestrationV2PendingBackgroundTask>,
+): ReadonlyArray<WatchedGroupEntry> {
+  const groups: Array<WatchedGroupEntry> = [];
+  for (const task of tasks) {
+    if (!isThreadGroupWatchTask(task)) continue;
+    if (watchedThreadsFromTask(task).length > 0) continue;
+    const groupId = threadGroupWatchIdFromTask(task);
+    if (groupId === null) continue;
+    groups.push({
+      taskId: task.taskId,
+      groupId,
+      name: threadGroupWatchNameFromTask(task),
+    });
+  }
+  return groups;
+}
+
+/** Formats a timer target timestamp in the user's locale, compacting same-day deadlines to time only. */
+export function formatTimerTarget(at: string, nowMs: number, locale?: string): string {
+  const targetMs = Date.parse(at);
+  if (!Number.isFinite(targetMs)) return at;
+  const target = DateTime.toDate(DateTime.makeUnsafe(targetMs));
+  const now = DateTime.toDate(DateTime.makeUnsafe(nowMs));
+  const sameDay =
+    target.getFullYear() === now.getFullYear() &&
+    target.getMonth() === now.getMonth() &&
+    target.getDate() === now.getDate();
+  const near = Math.abs(targetMs - nowMs) < 120_000;
+  try {
+    return new Intl.DateTimeFormat(
+      locale,
+      sameDay
+        ? near
+          ? { hour: "numeric", minute: "2-digit", second: "2-digit" }
+          : { hour: "numeric", minute: "2-digit" }
+        : { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" },
+    ).format(target);
+  } catch {
+    return at;
+  }
+}
+
+/** Formats the remaining time until a watched timer fires. */
+export function formatTimerRemaining(
+  at: string,
+  nowMs: number,
+  resolve: M = mSource,
+): string | null {
+  const targetMs = Date.parse(at);
+  if (!Number.isFinite(targetMs)) return null;
+  const remainingMs = targetMs - nowMs;
+  if (remainingMs <= 0) {
+    return resolve(msg({ context: "timer watch status" })`Due now`);
+  }
+  const duration = formatWholeSecondsDuration(remainingMs, resolve);
+  return resolve(msg({ context: "timer countdown" })`in ${{ duration }}`);
+}
+
+const MAX_MCP_ARGS_LENGTH = 240;
+
+/** Compact human-readable preview of MCP event subscription arguments. */
+export function formatMcpWatchArguments(
+  args: Readonly<Record<string, unknown>> | undefined,
+): string | null {
+  if (!args) return null;
+  const entries = Object.entries(args);
+  if (entries.length === 0) return null;
+  const allPrimitive = entries.every(
+    ([, value]) =>
+      value === null ||
+      typeof value === "string" ||
+      typeof value === "number" ||
+      typeof value === "boolean",
+  );
+  const formatted = allPrimitive
+    ? entries.map(([key, value]) => `${key}=${String(value)}`).join(", ")
+    : JSON.stringify(args);
+  return formatted.length > MAX_MCP_ARGS_LENGTH
+    ? `${formatted.slice(0, MAX_MCP_ARGS_LENGTH - 1)}…`
+    : formatted;
+}
+
 export interface WatchedThreadEntry {
   readonly key: string;
   readonly taskId: string;
@@ -1138,14 +1275,21 @@ export function presentPendingBackgroundWork(
   const items = tasks
     .map((task): PendingBackgroundWorkItem => {
       const description = task.description?.trim();
+      const classifiedMcp = isMcpEventWatchTask(task) ? classifyMcpEventWatchTask(task) : null;
+      const normalizedDescription =
+        classifiedMcp?.kind === "timer" &&
+        description !== undefined &&
+        !description.startsWith("Timer · ")
+          ? `Timer · ${classifiedMcp.at}`
+          : description;
       const label =
-        description === undefined
+        normalizedDescription === undefined
           ? undefined
           : task.kind === "subagent"
-            ? formatSubagentDisplayTitle(description).trim()
+            ? formatSubagentDisplayTitle(normalizedDescription).trim()
             : task.kind === "command" || task.kind === "monitor"
-              ? commandDisplayText(description)
-              : description;
+              ? commandDisplayText(normalizedDescription)
+              : normalizedDescription;
       return {
         taskId: task.taskId,
         kind: task.kind,

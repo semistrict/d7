@@ -123,6 +123,7 @@ const DISPLAY_NAMES: ReadonlyMap<string, string> = new Map([
   ["Preview an HTML page", msg("Preview an HTML page")],
   ["Render an HTML page", msg("Render an HTML page")],
   ["Send a message", msg("Send a message")],
+  ["Use Dockyard 7", msg("Use Dockyard 7")],
   ["List workstreams", msg("List workstreams")],
   ["Create a workstream", msg("Create a workstream")],
   ["Read a workstream", msg("Read a workstream")],

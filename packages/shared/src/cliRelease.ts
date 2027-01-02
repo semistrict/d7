@@ -43,6 +43,8 @@ export function cliArchiveFileName(version: string, platformKey: CliArchivePlatf
 }
 
 const CLI_RELEASE_DEFAULT_BASE_URL = `https://github.com/${CLI_RELEASE_REPOSITORY}/releases/download`;
+export const CLI_RELEASE_NIGHTLY_FEED_URL = `${CLI_RELEASE_DEFAULT_BASE_URL}/update-feed/nightly.json`;
+export const CLI_RELEASE_LATEST_URL = `${CLI_RELEASES_PAGE_URL}/latest`;
 
 export function cliReleaseDownloadBaseUrl(
   version: string,

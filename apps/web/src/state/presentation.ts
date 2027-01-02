@@ -4,6 +4,7 @@ import {
   type EnvironmentConnectionPresentation,
   type EnvironmentPresentation,
 } from "@t3tools/client-runtime/connection";
+import { managedRelaySessionAtom } from "@t3tools/client-runtime/relay";
 import {
   createEnvironmentPresentationAtoms,
   createEnvironmentSummaryAtoms,
@@ -21,10 +22,12 @@ import { shallow } from "zustand/shallow";
 import {
   getOwnOrgMachineOnlineSnapshot,
   onOrgMachineOnline,
+  onOwnOrgMachineDirectoryChanged,
   subscribeOrgMachineStatuses,
 } from "../components/cloud/multiplayer/multiplayerLiveStore";
 import { environmentCatalog } from "../connection/catalog";
 import { appAtomRegistry } from "../rpc/atomRegistry";
+import { relayEnvironmentDiscovery } from "./relay";
 import {
   environmentServerConfigsAtom,
   providersByEnvironmentIgnoringCheckedAtAtom,
@@ -32,7 +35,28 @@ import {
 } from "./server";
 import { expectsPrimaryEnvironment } from "./shell";
 
+const MACHINE_DIRECTORY_REFRESH_DEBOUNCE_MS = 250;
+
 const ownOrgMachineOnlineAtom = Atom.make<ReadonlyMap<string, boolean>>((get) => {
+  let directoryRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+  const scheduleDirectoryRefresh = () => {
+    if (directoryRefreshTimer !== null) return;
+    directoryRefreshTimer = setTimeout(() => {
+      directoryRefreshTimer = null;
+      if (appAtomRegistry.get(managedRelaySessionAtom) === null) return;
+      // Use the serialized mutation refresh so a change arriving during an in-flight
+      // status check queues a fresh listing instead of joining the stale one.
+      void runAtomCommand(
+        appAtomRegistry,
+        relayEnvironmentDiscovery.refreshAfterMutation,
+        undefined,
+        {
+          reportFailure: false,
+          reportDefect: false,
+        },
+      );
+    }, MACHINE_DIRECTORY_REFRESH_DEBOUNCE_MS);
+  };
   const unsubscribeStatuses = subscribeOrgMachineStatuses(() => {
     get.setSelf(getOwnOrgMachineOnlineSnapshot());
   });
@@ -41,7 +65,13 @@ const ownOrgMachineOnlineAtom = Atom.make<ReadonlyMap<string, boolean>>((get) =>
     const entry = appAtomRegistry
       .get(environmentCatalog.catalogValueAtom)
       .entries.get(environmentId);
-    if (!entry?.enabled || !hasRelayRoute(entry)) return;
+    if (entry === undefined) {
+      if (appAtomRegistry.get(managedRelaySessionAtom) !== null) {
+        scheduleDirectoryRefresh();
+      }
+      return;
+    }
+    if (!entry.enabled || !hasRelayRoute(entry)) return;
     const stateResult = appAtomRegistry.get(environmentCatalog.stateAtom(environmentId));
     if (AsyncResult.isSuccess(stateResult) && stateResult.value.phase === "backoff") {
       void runAtomCommand(appAtomRegistry, environmentCatalog.retryNow, environmentId, {
@@ -50,9 +80,24 @@ const ownOrgMachineOnlineAtom = Atom.make<ReadonlyMap<string, boolean>>((get) =>
       });
     }
   });
+  const unsubscribeDirectory = onOwnOrgMachineDirectoryChanged(({ added, removed }) => {
+    if (appAtomRegistry.get(managedRelaySessionAtom) === null) return;
+    const entries = appAtomRegistry.get(environmentCatalog.catalogValueAtom).entries;
+    const needsAdopt = added.some((rawId) => !entries.has(EnvironmentId.make(rawId)));
+    // Always refresh on removal even if the entry is not yet in the catalog, since an
+    // in-flight refresh may still be checking statuses before adopting that machine.
+    if (needsAdopt || removed.length > 0) {
+      scheduleDirectoryRefresh();
+    }
+  });
   get.addFinalizer(() => {
+    if (directoryRefreshTimer !== null) {
+      clearTimeout(directoryRefreshTimer);
+      directoryRefreshTimer = null;
+    }
     unsubscribeStatuses();
     unsubscribeOnline();
+    unsubscribeDirectory();
   });
   return getOwnOrgMachineOnlineSnapshot();
 }).pipe(Atom.withLabel("web-own-org-machine-online"));

@@ -34,9 +34,29 @@ export interface SuggestedTaskHoldController {
   readonly dispose: () => void;
 }
 
-const RECT_SHIFT_EPSILON_PX = 1;
+const RECT_SHIFT_EPSILON_PX = 0.5;
 const STATIONARY_POINTER_RADIUS_PX = 4;
+const SHIFT_EDGE_TOLERANCE_PX = 24;
 const MAX_DISPOSED_RELEASE_RETRIES = 3;
+const POPUP_PORTAL_SELECTOR =
+  '[data-slot="tooltip-popup"], [data-slot="tooltip-positioner"], [data-slot="popover-popup"], [data-slot="popover-positioner"], [role="tooltip"]';
+
+const NON_RELEASING_LAYOUT_HOLD_KEYS = new Set([
+  "Shift",
+  "Control",
+  "Alt",
+  "Meta",
+  "ArrowUp",
+  "ArrowDown",
+  "ArrowLeft",
+  "ArrowRight",
+  "PageUp",
+  "PageDown",
+  "Home",
+  "End",
+  " ",
+  "Tab",
+]);
 
 export function isSuggestedTaskServerPaused(autoFileAt: number | null | undefined): boolean {
   return autoFileAt === null;
@@ -53,31 +73,88 @@ export function computeSuggestedTaskRemainingMs(
   return windowMs;
 }
 
+export function computeAutoFileConflictDelayMs(input: {
+  readonly autoFileAt?: number | null | undefined;
+  readonly serverNow?: number | undefined;
+  readonly fallbackMs: number;
+  readonly maxDelayMs: number;
+}): number | null {
+  if (input.autoFileAt === null) return null;
+  if (
+    typeof input.autoFileAt === "number" &&
+    Number.isFinite(input.autoFileAt) &&
+    typeof input.serverNow === "number" &&
+    Number.isFinite(input.serverNow)
+  ) {
+    const remaining = input.autoFileAt - input.serverNow;
+    return Math.min(input.maxDelayMs, Math.max(input.fallbackMs, remaining + 100));
+  }
+  return input.fallbackMs;
+}
+
+export function isPointInsideRect(
+  point: PointerPoint | null,
+  rect: CardRectSnapshot | null,
+  marginPx = 0,
+): boolean {
+  if (!point || !rect) return false;
+  return (
+    point.x >= rect.left - marginPx &&
+    point.x <= rect.right + marginPx &&
+    point.y >= rect.top - marginPx &&
+    point.y <= rect.bottom + marginPx
+  );
+}
+
+export function didRectMove(
+  previous: CardRectSnapshot | null,
+  current: CardRectSnapshot | null,
+  epsilonPx = RECT_SHIFT_EPSILON_PX,
+): boolean {
+  if (!previous || !current) return false;
+  return (
+    Math.abs(current.top - previous.top) > epsilonPx ||
+    Math.abs(current.bottom - previous.bottom) > epsilonPx ||
+    Math.abs(current.left - previous.left) > epsilonPx ||
+    Math.abs(current.right - previous.right) > epsilonPx
+  );
+}
+
 export function isLayoutShiftMouseLeave(input: {
   readonly eventPoint: PointerPoint;
   readonly lastPointer: PointerPoint | null;
   readonly lastRect: CardRectSnapshot | null;
   readonly currentRect: CardRectSnapshot | null;
+  readonly recentLayoutShift?: boolean | undefined;
 }): boolean {
-  const { eventPoint, lastPointer, lastRect, currentRect } = input;
-  if (!lastRect || !currentRect) return false;
-  const rectMoved =
-    Math.abs(currentRect.top - lastRect.top) > RECT_SHIFT_EPSILON_PX ||
-    Math.abs(currentRect.bottom - lastRect.bottom) > RECT_SHIFT_EPSILON_PX ||
-    Math.abs(currentRect.left - lastRect.left) > RECT_SHIFT_EPSILON_PX ||
-    Math.abs(currentRect.right - lastRect.right) > RECT_SHIFT_EPSILON_PX;
-  if (!rectMoved) return false;
+  const { eventPoint, lastPointer, lastRect, currentRect, recentLayoutShift } = input;
+  const rectMoved = didRectMove(lastRect, currentRect);
+  if (!rectMoved && !recentLayoutShift) return false;
 
   const pointerBarelyMoved =
     lastPointer !== null &&
     Math.hypot(eventPoint.x - lastPointer.x, eventPoint.y - lastPointer.y) <=
       STATIONARY_POINTER_RADIUS_PX;
-  const pointerStillInPreviousRect =
-    eventPoint.x >= lastRect.left &&
-    eventPoint.x <= lastRect.right &&
-    eventPoint.y >= lastRect.top &&
-    eventPoint.y <= lastRect.bottom;
-  return pointerBarelyMoved || pointerStillInPreviousRect;
+  const pointerStillInPreviousRect = isPointInsideRect(eventPoint, lastRect);
+  const pointerNearShiftedCard =
+    isPointInsideRect(eventPoint, lastRect, SHIFT_EDGE_TOLERANCE_PX) ||
+    isPointInsideRect(eventPoint, currentRect, SHIFT_EDGE_TOLERANCE_PX);
+  return pointerBarelyMoved || pointerStillInPreviousRect || pointerNearShiftedCard;
+}
+
+export function shouldReleaseLayoutShiftHoldOnKey(event: {
+  readonly key: string;
+  readonly metaKey?: boolean | undefined;
+  readonly ctrlKey?: boolean | undefined;
+  readonly altKey?: boolean | undefined;
+}): boolean {
+  if (event.metaKey || event.ctrlKey || event.altKey) return false;
+  return !NON_RELEASING_LAYOUT_HOLD_KEYS.has(event.key);
+}
+
+export function findPopupPortalElement(target: EventTarget | null): HTMLElement | null {
+  if (typeof Element === "undefined" || !(target instanceof Element)) return null;
+  return target.closest<HTMLElement>(POPUP_PORTAL_SELECTOR);
 }
 
 function parseTaskUpdatedAtMs(value: string | number | undefined): number | null {
@@ -113,12 +190,14 @@ export function shouldApplyPendingTaskHoldUpdate(
 export function createSuggestedTaskHoldController<TTask>(options: {
   readonly sendHold: (paused: boolean) => Promise<SuggestedTaskHoldCallResult<TTask>>;
   readonly onHoldConfirmed: (task: TTask) => void;
+  readonly onPendingChange?: ((pending: boolean) => void) | undefined;
   readonly isFinalized?: (() => boolean) | undefined;
   readonly retryDelayMs?: number | undefined;
 }): SuggestedTaskHoldController {
   const retryDelayMs = options.retryDelayMs ?? 400;
   let desired: boolean | null = null;
   let confirmedHold = false;
+  let mayHaveServerHold = false;
   let inFlightTarget: boolean | null = null;
   let flushing = false;
   let finalized = false;
@@ -128,6 +207,20 @@ export function createSuggestedTaskHoldController<TTask>(options: {
   let retryAttempts = 0;
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
   let resolveRetryWait: (() => void) | null = null;
+  let reportedPending = false;
+
+  const hasHoldToRelease = (): boolean =>
+    confirmedHold || (mayHaveServerHold && latestServerAutoFileAt === null);
+
+  const updatePendingState = () => {
+    const nextPending =
+      !disposed &&
+      !checkFinalized() &&
+      (flushing || desired !== null || retryTimer !== null || inFlightTarget !== null);
+    if (nextPending === reportedPending) return;
+    reportedPending = nextPending;
+    options.onPendingChange?.(nextPending);
+  };
 
   const cancelRetryWait = () => {
     if (retryTimer !== null) {
@@ -162,20 +255,28 @@ export function createSuggestedTaskHoldController<TTask>(options: {
   const flush = async (): Promise<void> => {
     if (flushing) return;
     flushing = true;
+    updatePendingState();
     while (desired !== null) {
       const targetPaused = desired;
       desired = null;
       if (checkFinalized()) break;
       if (disposed && targetPaused) continue;
       if (targetPaused && confirmedHold && latestServerAutoFileAt === null) continue;
-      if (!targetPaused && !confirmedHold) continue;
+      if (!targetPaused && !hasHoldToRelease()) {
+        mayHaveServerHold = false;
+        continue;
+      }
 
+      if (targetPaused) {
+        mayHaveServerHold = true;
+      }
       inFlightTarget = targetPaused;
       const result = await options.sendHold(targetPaused);
       inFlightTarget = null;
 
       if (result.ok) {
         confirmedHold = targetPaused;
+        mayHaveServerHold = targetPaused;
         retryAttempts = 0;
         if (!disposed && !checkFinalized() && result.task !== undefined) {
           options.onHoldConfirmed(result.task);
@@ -185,6 +286,7 @@ export function createSuggestedTaskHoldController<TTask>(options: {
 
       if (result.status === 404 || result.status === 409) {
         confirmedHold = false;
+        mayHaveServerHold = false;
         desired = null;
         break;
       }
@@ -202,12 +304,14 @@ export function createSuggestedTaskHoldController<TTask>(options: {
       }
     }
     flushing = false;
+    updatePendingState();
   };
 
   const queueDesired = (paused: boolean) => {
     desired = paused;
     retryAttempts = 0;
     cancelRetryWait();
+    updatePendingState();
     void flush();
   };
 
@@ -222,19 +326,25 @@ export function createSuggestedTaskHoldController<TTask>(options: {
         }
         return;
       }
-      if (confirmedHold || inFlightTarget === true || desired === true) {
+      if (hasHoldToRelease() || inFlightTarget === true || desired === true) {
         queueDesired(false);
       }
     },
     markFinalized() {
       finalized = true;
       desired = null;
+      mayHaveServerHold = false;
       cancelRetryWait();
+      updatePendingState();
     },
     dispose() {
       disposed = true;
       cancelRetryWait();
-      if (!checkFinalized() && (confirmedHold || inFlightTarget === true || desired === true)) {
+      reportedPending = false;
+      if (
+        !checkFinalized() &&
+        (hasHoldToRelease() || inFlightTarget === true || desired === true)
+      ) {
         queueDesired(false);
       }
     },

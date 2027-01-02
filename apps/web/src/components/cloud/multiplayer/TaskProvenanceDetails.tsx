@@ -1,4 +1,4 @@
-import { Link } from "@tanstack/react-router";
+import { ThreadLink } from "../../entityLinks/EntityLink";
 import { part, plural, T, useGT, Var } from "gt-react";
 import {
   AlertTriangleIcon,
@@ -140,19 +140,17 @@ export function TaskProvenanceDetails({
         </div>
       ) : null}
       {!compact && provenance.source?.environmentId && provenance.source?.threadId ? (
-        <Link
-          to="/$environmentId/$threadId"
-          params={{
-            environmentId: provenance.source.environmentId,
-            threadId: provenance.source.threadId,
-          }}
+        <ThreadLink
+          environmentId={provenance.source.environmentId}
+          threadId={provenance.source.threadId}
+          title={provenance.source.threadTitle}
           className="inline-flex items-center gap-1 text-2xs font-medium text-primary hover:underline"
         >
           <MessageSquareIcon aria-hidden="true" className="size-3 shrink-0" />
           <span className="max-w-36 truncate">
             {provenance.source.threadTitle?.trim() || gt`Source thread`}
           </span>
-        </Link>
+        </ThreadLink>
       ) : null}
       {hasPopoverDetails ? (
         <Popover>
@@ -223,19 +221,17 @@ export function TaskProvenanceDetails({
                     <T>Source thread</T>
                   </span>
                   {provenance.source.environmentId ? (
-                    <Link
-                      to="/$environmentId/$threadId"
-                      params={{
-                        environmentId: provenance.source.environmentId,
-                        threadId: provenance.source.threadId,
-                      }}
+                    <ThreadLink
+                      environmentId={provenance.source.environmentId}
+                      threadId={provenance.source.threadId}
+                      title={provenance.source.threadTitle}
                       className="inline-flex items-center gap-1.5 text-xs font-medium text-primary hover:underline"
                     >
                       <MessageSquareIcon aria-hidden="true" className="size-3.5 shrink-0" />
                       <span className="truncate">
                         {provenance.source.threadTitle?.trim() || provenance.source.threadId}
                       </span>
-                    </Link>
+                    </ThreadLink>
                   ) : (
                     <span className="truncate font-mono text-2xs text-muted-foreground">
                       {provenance.source.threadTitle?.trim() || provenance.source.threadId}

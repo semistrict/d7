@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from "vite-plus/test";
+import cloudflareConfig from "../../cloudflare.config.ts";
 import type { AppEnv } from "../env.ts";
+import { createDurableObjectState } from "../testing/durableObject.ts";
 import {
   evaluateForgeAccess,
   isDomainMappedOrgLogin,
@@ -9,8 +11,23 @@ import {
   parseAllowedLogins,
   parseDomainOrgMap,
 } from "./access-policy.ts";
-import { resolveEffectiveForgeOrgs } from "./forge/sync.ts";
+import { resolveEffectiveForgeOrgs, resolveUserForgeAccess } from "./forge/sync.ts";
 import type { ForgeOrg, ForgeProvider, ForgeUser } from "./forge/types.ts";
+
+// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- cloudflare:workers is a Workers runtime virtual module unavailable in Node tests
+vi.mock("cloudflare:workers", () => ({
+  DurableObject: class MockDurableObject {
+    ctx: unknown;
+    env: unknown;
+    constructor(ctx: unknown, env: unknown) {
+      this.ctx = ctx;
+      this.env = env;
+    }
+  },
+}));
+
+const { UserProfileDO } = await import("../durable-objects/user-profile-do.ts");
+const { UserRegistryDO } = await import("../durable-objects/user-registry-do.ts");
 
 describe("access-policy", () => {
   it("defaults to waitlist disabled and allows everyone when unset", () => {
@@ -145,6 +162,154 @@ describe("access-policy", () => {
       mappedOrgLogins: [],
       restrictToMappedOrgs: false,
     });
+
+    expect(
+      evaluateForgeAccess(env, {
+        login: "eve",
+        verifiedEmails: ["eve@other.example"],
+        existingUser: true,
+      }),
+    ).toEqual({
+      allowed: true,
+      reason: "existing_user",
+      isAppAdmin: false,
+      matchedDomains: [],
+      mappedOrgLogins: [],
+      restrictToMappedOrgs: false,
+    });
+
+    expect(
+      evaluateForgeAccess(env, {
+        login: "eve",
+        verifiedEmails: ["eve@other.example"],
+        existingUser: true,
+        waitlistRevoked: true,
+      }),
+    ).toEqual({
+      allowed: false,
+      reason: "waitlisted",
+      isAppAdmin: false,
+      matchedDomains: [],
+      mappedOrgLogins: [],
+      restrictToMappedOrgs: false,
+    });
+  });
+
+  it("configures production Worker env vars to allow only semistrict and @langchain.dev for new signups", () => {
+    const resolveConfig = cloudflareConfig as unknown as (ctx: { mode?: string }) => {
+      worker: { env: Record<string, { type?: string; value?: string }> };
+    };
+    const prodEnv = resolveConfig({}).worker.env;
+    expect(prodEnv.WAITLIST_ENABLED).toMatchObject({ value: "true" });
+    expect(prodEnv.WAITLIST_ALLOWED_LOGINS).toMatchObject({ value: "semistrict" });
+    expect(prodEnv.WAITLIST_ALLOWED_DOMAINS).toMatchObject({ value: "langchain.dev" });
+
+    const policyEnv = {
+      WAITLIST_ENABLED: prodEnv.WAITLIST_ENABLED?.value ?? "",
+      WAITLIST_ALLOWED_LOGINS: prodEnv.WAITLIST_ALLOWED_LOGINS?.value ?? "",
+      WAITLIST_ALLOWED_DOMAINS: prodEnv.WAITLIST_ALLOWED_DOMAINS?.value ?? "",
+    };
+    expect(
+      evaluateForgeAccess(policyEnv, {
+        login: "semistrict",
+        verifiedEmails: ["ramon@other.example"],
+      }),
+    ).toMatchObject({ allowed: true, reason: "allowed_login", isAppAdmin: true });
+    expect(
+      evaluateForgeAccess(policyEnv, {
+        login: "teammate",
+        verifiedEmails: ["teammate@langchain.dev"],
+      }),
+    ).toMatchObject({ allowed: true, reason: "allowed_domain", matchedDomains: ["langchain.dev"] });
+    expect(
+      evaluateForgeAccess(policyEnv, {
+        login: "outsider",
+        verifiedEmails: ["outsider@gmail.com"],
+      }),
+    ).toMatchObject({ allowed: false, reason: "waitlisted" });
+
+    const giteaEnv = resolveConfig({ mode: "gitea" }).worker.env;
+    expect(giteaEnv.WAITLIST_ENABLED).toMatchObject({ value: "false" });
+  });
+
+  it("allows existing non-revoked accounts via resolveUserForgeAccess while blocking new signups", async () => {
+    const initDo = async <T>(ctor: new (ctx: DurableObjectState, env: AppEnv) => T): Promise<T> => {
+      const state = createDurableObjectState();
+      let ready = Promise.resolve();
+      Object.assign(state, {
+        blockConcurrencyWhile(fn: () => Promise<void>) {
+          ready = fn();
+          return ready;
+        },
+      });
+      const instance = new ctor(state, {} as AppEnv);
+      await ready;
+      return instance;
+    };
+    const registry = await initDo(UserRegistryDO);
+    const profiles = new Map<string, Promise<InstanceType<typeof UserProfileDO>>>();
+    const getProfileDo = (userId: string) => {
+      let existing = profiles.get(userId);
+      if (!existing) {
+        existing = initDo(UserProfileDO);
+        profiles.set(userId, existing);
+      }
+      return existing;
+    };
+    const env = {
+      WAITLIST_ENABLED: "true",
+      WAITLIST_ALLOWED_LOGINS: "semistrict",
+      WAITLIST_ALLOWED_DOMAINS: "langchain.dev",
+      USER_REGISTRY_DO: { getByName: () => registry },
+      USER_PROFILE_DO: {
+        getByName: (userId: string) => ({
+          hasExistingAccount: async () => (await getProfileDo(userId)).hasExistingAccount(),
+        }),
+      },
+    } as unknown as AppEnv;
+
+    // Brand-new outsider is blocked on repeated attempts (checking DO does not mark them existing).
+    const firstAttempt = await resolveUserForgeAccess(env, {
+      userId: "gh:100",
+      login: "outsider",
+      verifiedEmails: ["outsider@gmail.com"],
+    });
+    expect(firstAttempt).toMatchObject({ allowed: false, reason: "waitlisted" });
+    const secondAttempt = await resolveUserForgeAccess(env, {
+      userId: "gh:100",
+      login: "outsider",
+      verifiedEmails: ["outsider@gmail.com"],
+    });
+    expect(secondAttempt).toMatchObject({ allowed: false, reason: "waitlisted" });
+
+    // Existing account with persisted profile continues to be allowed.
+    (await getProfileDo("gh:200")).updateProfile({
+      displayName: "Existing User",
+      login: "existing",
+    });
+    const existingDecision = await resolveUserForgeAccess(env, {
+      userId: "gh:200",
+      login: "existing",
+      verifiedEmails: ["existing@gmail.com"],
+    });
+    expect(existingDecision).toMatchObject({ allowed: true, reason: "existing_user" });
+
+    // Explicitly revoked account is blocked even if a profile already exists.
+    await registry.recordWaitlistSignup({
+      userId: "gh:200",
+      provider: "github",
+      login: "existing",
+      displayName: "Existing User",
+      email: "existing@gmail.com",
+      avatarUrl: null,
+    });
+    await registry.setWaitlistStatus("gh:200", "revoked", "semistrict");
+    const revokedDecision = await resolveUserForgeAccess(env, {
+      userId: "gh:200",
+      login: "existing",
+      verifiedEmails: ["existing@gmail.com"],
+    });
+    expect(revokedDecision).toMatchObject({ allowed: false, reason: "waitlisted" });
   });
 
   it("prevents subdomain and suffix spoofing on verified email domains", () => {

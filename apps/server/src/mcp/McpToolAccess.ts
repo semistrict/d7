@@ -28,6 +28,7 @@ import {
 } from "../orchestration-v2/DispatchModeLimit.ts";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
+import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
 import * as ToolFailures from "./ToolFailures.ts";
 import {
   assertFullAccessNamingLink,
@@ -61,7 +62,7 @@ const refuseOutsideConstruction = (token: symbol) => {
 let declare: <P, A, E, R>(
   handle: (params: P) => Effect.Effect<A, E, R>,
   remote: RemoteCheck<P> | undefined,
-  forwarded?: Forwarded<P, A, E, R>,
+  linked?: LinkedResult<P, A, E, R>,
 ) => Declaration<(params: P) => Effect.Effect<A, E, R>>;
 
 /**
@@ -74,15 +75,19 @@ type RemoteCheck<P> = (
 ) => Effect.Effect<unknown, OrchestratorMcpFailure, Effect.Services<typeof writingCaller>>;
 let remoteCheckOf: <Handler>(declaration: Declaration<Handler>) => RemoteCheck<never> | undefined;
 
-/** What a call answered in a linked environment does here before it returns. */
-type Forwarded<P, A, E, R> = (
-  params: P,
-  environmentId: EnvironmentId,
-  result: A,
-) => Effect.Effect<A, E, R>;
-let forwardedOf: <Handler>(
+interface LinkedResult<P, A, E, R> {
+  /** What a call answered in a linked environment does here before it returns. */
+  readonly answered: (params: P, environmentId: EnvironmentId, result: A) => Effect.Effect<A, E, R>;
+  /** Answers from here a call that found no way there, or fails with that `failure`. */
+  readonly unreachable?: (
+    params: P,
+    environmentId: EnvironmentId,
+    failure: OrchestratorMcpFailure,
+  ) => Effect.Effect<A, E, R>;
+}
+let linkedResultOf: <Handler>(
   declaration: Declaration<Handler>,
-) => Forwarded<never, unknown, unknown, unknown> | undefined;
+) => LinkedResult<never, unknown, unknown, unknown> | undefined;
 
 type CheckedHandlerOf<D> = D extends Declaration<infer Handler> ? Handler : never;
 
@@ -100,29 +105,29 @@ let handlersLayer: <Tools extends Record<string, Tool.Any>, EX, RX>(
 export class Declaration<out Handler> {
   readonly #handle: Handler;
   readonly #remote: RemoteCheck<never> | undefined;
-  readonly #forwarded: Forwarded<never, unknown, unknown, unknown> | undefined;
+  readonly #linked: LinkedResult<never, unknown, unknown, unknown> | undefined;
   private constructor(
     token: typeof builtHere,
     handle: Handler,
     remote: RemoteCheck<never> | undefined,
-    forwarded: Forwarded<never, unknown, unknown, unknown> | undefined,
+    linked: LinkedResult<never, unknown, unknown, unknown> | undefined,
   ) {
     refuseOutsideConstruction(token);
     this.#handle = handle;
     this.#remote = remote;
-    this.#forwarded = forwarded;
+    this.#linked = linked;
   }
   static {
-    declare = (handle, remote, forwarded) =>
+    declare = (handle, remote, linked) =>
       new Declaration(
         builtHere,
         handle,
         remote,
-        forwarded as Forwarded<never, unknown, unknown, unknown> | undefined,
+        linked as LinkedResult<never, unknown, unknown, unknown> | undefined,
       );
     checkedHandler = Struct.lambda<CheckedHandler>((declaration) => declaration.#handle);
     remoteCheckOf = (declaration) => declaration.#remote;
-    forwardedOf = (declaration) => declaration.#forwarded;
+    linkedResultOf = (declaration) => declaration.#linked;
   }
 }
 
@@ -174,6 +179,22 @@ const orchestratingCaller = refuseReadOnlyClient.pipe(Effect.andThen(liveCaller(
 export const checkCloudThreadTool = orchestratingCaller.pipe(
   Effect.flatMap((caller) => assertNotLinked(caller, "use D7 thread tools")),
 );
+
+/** A call to the cloud can both read and change things, so the cloud holds it to this. */
+export const cloudToolLimit = Effect.gen(function* () {
+  const refusal = yield* checkCloudThreadTool.pipe(
+    Effect.as(undefined),
+    Effect.catch(({ message }) => Effect.succeed(message)),
+  );
+  if (refusal !== undefined) return { to: "reads", reason: refusal } as const;
+  const { thread } = yield* McpInvocationContext.McpInvocationContext;
+  return thread?.subagent === true
+    ? ({
+        to: "delegated",
+        reason: "A delegated task cannot do this. Leave it to the thread that started it.",
+      } as const)
+    : undefined;
+});
 
 const requireThreadCaller = McpInvocationContext.McpInvocationContext.pipe(
   Effect.flatMap((scope) => McpInvocationContext.requireThreadScope(scope, "This tool")),
@@ -412,16 +433,17 @@ export const either = <P, A, E, R, A2, E2, R2>(
 
 /**
  * `declaration`, whose result from a linked environment then goes through
- * `forwarded` here, for what this environment records about the call.
+ * `answered` here, for what this environment records about the call.
  */
 export const afterForwarding = <P, A, E, R, E2, R2>(
   declaration: Declaration<(params: P) => Effect.Effect<A, E, R>>,
-  forwarded: Forwarded<P, A, E2, R2>,
+  answered: LinkedResult<P, A, E2, R2>["answered"],
+  unreachable?: LinkedResult<P, A, E2, R2>["unreachable"],
 ) =>
   declare(
     checkedHandler(declaration) as (params: P) => Effect.Effect<A, E | E2, R | R2>,
     remoteCheckOf(declaration) as RemoteCheck<P> | undefined,
-    forwarded,
+    unreachable === undefined ? { answered } : { answered, unreachable },
   );
 
 const fullAccessRequired =
@@ -550,8 +572,8 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
         `${name} acts as its calling thread, so outside clients must not be offered it.`,
       );
     if (!takesLinkedEnvironment(tool)) continue;
-    const forwarded = forwardedOf(declaration) as
-      | Forwarded<object, unknown, Tool.Failure<Tools[keyof Tools]>, never>
+    const linked = linkedResultOf(declaration) as
+      | LinkedResult<object, unknown, Tool.Failure<Tools[keyof Tools]>, never>
       | undefined;
     if (remote === undefined)
       return yield* Effect.die(
@@ -570,11 +592,17 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
         if (scope.linkedEnvironments === false) return yield* PeerForwarding.linkedEnvironmentsOff;
         yield* (remote as RemoteCheck<typeof params>)(params);
         if (Option.isNone(forwarding)) return yield* linksUnavailable;
-        const result = yield* forwarding.value.call(scope, tool, target, {
+        const forwarded = forwarding.value.call(scope, tool, target, {
           ...params,
           environmentId,
         });
-        return forwarded === undefined ? result : yield* forwarded(params, target, result);
+        const unreachable = linked?.unreachable;
+        const result = yield* unreachable === undefined
+          ? forwarded
+          : Effect.catchIf(forwarded, PeerMcpClient.isPeerUnreachable, (failure) =>
+              unreachable(params, target, failure),
+            );
+        return linked === undefined ? result : yield* linked.answered(params, target, result);
       });
   }
   // The MCP result of a declared failure is its message, so its code is noted here for analytics.

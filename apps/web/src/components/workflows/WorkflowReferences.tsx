@@ -16,6 +16,7 @@ import { ISSUES_PANEL_REF, useRightPanelStore } from "../../rightPanelStore";
 import { textDirection } from "../../textDirection";
 import { IssueDetailPanel } from "../issue/IssueDetailPanel";
 import { readIssueListPreferences } from "../issue/issueListPreferences";
+import { EntityLink } from "../entityLinks/EntityLink";
 import { PullRequestDetailPanel } from "../pullRequest/PullRequestDetailPanel";
 import { PullRequestOpenThreadButton } from "../pullRequest/PullRequestOpenThreadButton";
 import { PULL_REQUEST_STATE_PRESENTATION } from "../pullRequest/pullRequestIcons";
@@ -75,6 +76,7 @@ export function WorkflowReferenceChip({
   const title = reference.title === label ? "" : reference.title;
   const name = title === "" ? label : `${label} ${title}`;
   const pullRequest = workflowReferencePullRequest(reference);
+  const issue = pullRequest === null ? workflowReferenceIssue(reference) : null;
   const chip = (
     <button
       type="button"
@@ -96,10 +98,25 @@ export function WorkflowReferenceChip({
       )}
     </button>
   );
+  if (issue !== null) {
+    return (
+      <EntityLink
+        kind="issue"
+        url={reference.url ?? ""}
+        target={environmentId !== undefined ? { environmentId, input: issue } : null}
+        render={chip}
+      />
+    );
+  }
   if (pullRequest === null) return chip;
   return (
     <span className="inline-flex min-w-0 items-center gap-1">
-      {chip}
+      <EntityLink
+        kind="pull-request"
+        url={reference.url ?? ""}
+        target={environmentId !== undefined ? { environmentId, input: pullRequest } : null}
+        render={chip}
+      />
       <PullRequestOpenThreadButton
         target={{
           url: reference.url,

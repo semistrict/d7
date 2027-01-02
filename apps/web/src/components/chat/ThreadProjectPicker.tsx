@@ -1,3 +1,4 @@
+import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import { useAtomValue } from "@effect/atom-react";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import {
@@ -63,6 +64,7 @@ export function ThreadProjectPicker(props: {
         projectId === null
           ? gt`No project`
           : readProject(scopeProjectRef(thread.environmentId, projectId))?.title,
+      data: { about: formatThreadLink(thread) },
     });
   };
 

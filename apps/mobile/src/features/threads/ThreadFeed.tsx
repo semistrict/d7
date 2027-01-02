@@ -7,9 +7,14 @@ import {
   linkPastedSecretReferences,
   secretRequestPrivacyNote,
 } from "@t3tools/client-runtime/secret-request";
+import * as Option from "effect/Option";
 import * as Atom from "effect/reactivity/Atom";
 import { CollapsibleUserMessageBody } from "./CollapsibleUserMessageBody";
-import { msg, T, useGT, useLocale, useMessages } from "gt-react-native";
+import { msg, T, useGT, useLocale, useMessages, Var } from "gt-react-native";
+import {
+  buildWorkstreamShareUrl,
+  DOCKYARD_ORIGIN,
+} from "@t3tools/client-runtime/dockyard-references";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { toServerClock } from "@t3tools/client-runtime/clock";
 import { readAloudController } from "../read-aloud/playback";
@@ -127,7 +132,7 @@ import { canForkProjectedAssistantItem } from "@t3tools/client-runtime/state/thr
 import type { WorkflowOpening } from "@t3tools/client-runtime/state/subagentRuntime";
 import type { ToolCallVisibility } from "@t3tools/contracts/settings";
 import { encodeComposerContextFragment } from "@t3tools/shared/composerContextClipboard";
-import { hasThreadLinks, hostedThreadLink, parseThreadLinkHref } from "@t3tools/shared/threadLinks";
+import { hasThreadLinks, hostedThreadLink } from "@t3tools/shared/threadLinks";
 import { PROMPT_LINK_MAX_PROMPT_LENGTH, sanitizeLinkedPrompt } from "@t3tools/shared/promptLinks";
 import { parseWorkflowRunHref } from "@t3tools/shared/workflowRunLinks";
 import {
@@ -282,6 +287,7 @@ import {
   useReviewCommentColors,
   type ReviewCommentColors,
 } from "../review/ReviewCommentCard";
+import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
 import { cn } from "../../lib/cn";
 import {
   deriveCenteredContentHorizontalPadding,
@@ -374,11 +380,7 @@ import { htmlRenderRowHeight, ThreadHtmlRender } from "./HtmlRenderWebView";
 import { ThreadMcpApp } from "./McpAppWebView";
 import { assetEnvironment, useAssetUrl, useRefreshAssetUrl } from "../../state/assets";
 import { useAtomQueryRunner } from "../../state/use-atom-query-runner";
-import {
-  environmentSession,
-  readEnvironmentScope,
-  usePreparedConnection,
-} from "../../state/session";
+import { readEnvironmentScope, usePreparedConnection } from "../../state/session";
 import { environmentProjects, projectEnvironment } from "../../state/projects";
 import {
   agentDelegateWorktrees,
@@ -392,11 +394,7 @@ import {
   WORKSPACE_BASENAME_LOOKUP_LIMIT,
   workspaceLinkLookupQuery,
 } from "@t3tools/client-runtime/workspace-basename-lookup";
-import {
-  resolveThreadLink,
-  useEnvironmentPreviewTunnelOff,
-  useQuietThreadShellSelector,
-} from "../../state/entities";
+import { useEnvironmentPreviewTunnelOff, useQuietThreadShellSelector } from "../../state/entities";
 import { useLiveThreadLinkLabels } from "./useLiveThreadLinkLabels";
 import { useThreadChipIcons } from "./useThreadChipIcons";
 import { useEnvironmentPresentation } from "../../state/presentation";
@@ -406,7 +404,6 @@ import { serverEnvironment } from "../../state/server";
 import { useModelMentions } from "../../state/model-mentions";
 import { voiceMessageDuration } from "@t3tools/shared/speech";
 import { composerDocumentAttachmentRecord } from "../../lib/composerContext";
-import * as Option from "effect/Option";
 import { appAtomRegistry } from "../../state/atom-registry";
 import {
   environmentThreadDetails,
@@ -441,7 +438,11 @@ import { setReviewSelectedSectionIdForThread } from "../review/reviewState";
 import { mediaLibraryKind } from "../../lib/saveToMediaLibrary";
 import { useFileChipShare } from "./useFileChipShare";
 import { useOpenLinkedThread } from "./useOpenLinkedThread";
-import { useOpenThreadLink } from "./useOpenThreadLink";
+import {
+  parseMessageThreadLink,
+  resolveMessageThreadLink,
+  useOpenThreadLink,
+} from "./useOpenThreadLink";
 import {
   MarkdownImageAvailableWidthContext,
   ThreadMarkdownImage,
@@ -1927,6 +1928,54 @@ function ThreadHomeWidgetUnsupported() {
   );
 }
 
+function ThreadWorkstreamCloseSuggestionCard(props: {
+  readonly workstreamId: string;
+  readonly title: string;
+  readonly summary?: string | undefined;
+  readonly environmentId: EnvironmentId;
+  readonly markdownStyles: MarkdownStyleSet;
+  readonly linkHandlers: MarkdownLinkHandlers;
+  readonly renderImage: MarkdownImageRenderer;
+}) {
+  const workstream = (
+    <Text
+      accessibilityRole="link"
+      className="underline"
+      onPress={() =>
+        void tryOpenExternalUrl(
+          buildWorkstreamShareUrl({
+            workstreamId: props.workstreamId,
+            origin: DOCKYARD_ORIGIN,
+          }),
+        )
+      }
+    >
+      {props.title}
+    </Text>
+  );
+  return (
+    <View className="mb-3 gap-1 rounded-[20px] border border-border bg-card-alt p-4">
+      <Text className="font-t3-medium text-sm text-foreground">
+        <T>
+          Close workstream <Var>{workstream}</Var>?
+        </T>
+      </Text>
+      {props.summary ? (
+        <AssistantMarkdownContent
+          markdown={props.summary}
+          environmentId={props.environmentId}
+          markdownStyles={props.markdownStyles}
+          linkHandlers={props.linkHandlers}
+          renderImage={props.renderImage}
+        />
+      ) : null}
+      <Text className="text-xs text-foreground-secondary">
+        <T>Open Dockyard 7 on desktop or web to close this workstream and settle its threads.</T>
+      </Text>
+    </View>
+  );
+}
+
 /** Automation prompts are long, repeated runbooks; a folded bubble keeps them out of the way. */
 function ThreadAutomationMessageRow(props: {
   readonly environmentId: EnvironmentId;
@@ -2535,6 +2584,20 @@ function renderFeedEntry(
   }
 
   if (entry.type === "home-widget") return <ThreadHomeWidgetUnsupported />;
+
+  if (entry.type === "workstream-close-suggestion") {
+    return (
+      <ThreadWorkstreamCloseSuggestionCard
+        workstreamId={entry.suggestion.workstreamId}
+        title={entry.suggestion.title}
+        summary={entry.suggestion.summary}
+        environmentId={props.environmentId}
+        markdownStyles={markdownStyles.assistant}
+        linkHandlers={props.markdownLinkHandlers}
+        renderImage={props.renderMarkdownImage}
+      />
+    );
+  }
 
   if (entry.type === "sent-message") {
     return (
@@ -3962,28 +4025,6 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
       path: fileRoutePathSegments(path),
     });
   };
-  // The message's own server serves T3 Code, so its thread routes open here too.
-  const parseMessageThreadLink = (href: string) => {
-    const connection = appAtomRegistry.get(
-      environmentSession.preparedConnectionValueAtom(props.environmentId),
-    );
-    return parseThreadLinkHref(
-      href,
-      Option.isSome(connection) ? [connection.value.httpBaseUrl] : [],
-    );
-  };
-  const resolveLinkedThread = (href: string) => {
-    const link = parseMessageThreadLink(href);
-    if (!link) return null;
-    const resolved = resolveThreadLink(
-      (atom) => appAtomRegistry.get(atom),
-      link,
-      props.environmentId,
-    );
-    if (resolved !== null || link.environmentId !== null) return resolved;
-    // A v1 link names no environment, so it falls back to this message's.
-    return scopeThreadRef(props.environmentId, link.threadId);
-  };
   const readHomeDirectory = () =>
     appAtomRegistry.get(serverEnvironment.configValueAtom(props.environmentId))?.homeDirectory;
   // A message's diff is its own thread's: inherited history (a side chat's parent) has its source.
@@ -4175,8 +4216,8 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
       );
       return;
     }
-    if (parseMessageThreadLink(href)) {
-      const target = resolveLinkedThread(href);
+    if (parseMessageThreadLink(href, props.environmentId)) {
+      const target = resolveMessageThreadLink(href, props.environmentId);
       if (target) openThreadLink(target);
       return;
     }
@@ -4332,7 +4373,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
           ],
         };
       }
-      const thread = resolveLinkedThread(href);
+      const thread = resolveMessageThreadLink(href, props.environmentId);
       if (thread) {
         return {
           title:
@@ -4375,7 +4416,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
         }
         return;
       }
-      const thread = resolveLinkedThread(href);
+      const thread = resolveMessageThreadLink(href, props.environmentId);
       if (thread) {
         if (actionId === "open-thread") onMarkdownLinkPress(href);
         else if (actionId === "copy-thread-link") {

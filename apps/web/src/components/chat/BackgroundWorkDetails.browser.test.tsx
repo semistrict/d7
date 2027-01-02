@@ -3,6 +3,7 @@ import { EnvironmentId, NodeId, ThreadId, TurnItemId } from "@t3tools/contracts/
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { workstreamWatchHoldId } from "@t3tools/contracts/workstreams";
 import type { CommandOutputView } from "@t3tools/client-runtime/state/command-output";
+import type { HotbedThreadCommandsResult } from "@t3tools/contracts/hotbed";
 import { EMPTY_TERMINAL_OUTPUT } from "@t3tools/shared/terminalOutput";
 import * as DateTime from "effect/DateTime";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
@@ -21,6 +22,52 @@ const commandOutput = (text: string) =>
     }),
   );
 let commandOutputAtom = commandOutput("");
+let hotbedEnabled = false;
+let hotbedCommandsAtom: Atom.Atom<AsyncResult.AsyncResult<HotbedThreadCommandsResult, never>> =
+  Atom.make(AsyncResult.initial<HotbedThreadCommandsResult, never>());
+let hotbedConnected = false;
+const openHotbedUrlSpy = vi.fn();
+vi.mock(import("../../hooks/useOpenHotbedUrl"), () => ({
+  useOpenHotbedUrl: () => ({
+    openHotbedUrl: openHotbedUrlSpy,
+    openExternalUrl: vi.fn(),
+  }),
+}));
+vi.mock(import("../../state/presentation"), async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    environmentPresentations: {
+      ...actual.environmentPresentations,
+      presentationAtom: (() =>
+        Atom.make(
+          hotbedConnected
+            ? { connection: { phase: "connected" } }
+            : { connection: { phase: "disconnected" } },
+        )) as unknown as typeof actual.environmentPresentations.presentationAtom,
+    },
+  };
+});
+vi.mock(import("../../state/server"), async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    serverEnvironment: {
+      ...actual.serverEnvironment,
+      configValueAtom: (() =>
+        Atom.make({
+          environment: { capabilities: { hotbedCommands: hotbedEnabled } },
+        })) as unknown as typeof actual.serverEnvironment.configValueAtom,
+      hotbedThreadCommands: (() =>
+        hotbedCommandsAtom) as typeof actual.serverEnvironment.hotbedThreadCommands,
+      stopHotbedCommand: {
+        ...actual.serverEnvironment.stopHotbedCommand,
+        permissionAtom: (() =>
+          Atom.make(true)) as typeof actual.serverEnvironment.stopHotbedCommand.permissionAtom,
+      },
+    },
+  };
+});
 vi.mock(import("../../state/orchestration"), async (importOriginal) => {
   const actual = await importOriginal();
   return {
@@ -433,4 +480,149 @@ it("keeps cloud hold threads non-clickable when environmentId is unknown", async
     .element(details.getByRole("button", { name: "Thread without environment" }))
     .not.toBeInTheDocument();
   expect(onOpenThread).not.toHaveBeenCalled();
+});
+
+it("always shows Details and live Hotbed command progress for a Hotbed d7_select watch", async () => {
+  hotbedEnabled = true;
+  hotbedConnected = true;
+  openHotbedUrlSpy.mockClear();
+  const startedAt = Date.parse("2027-01-01T08:30:00.000Z");
+  hotbedCommandsAtom = Atom.make(
+    AsyncResult.success<HotbedThreadCommandsResult, never>({
+      sessionId: "swift-coral",
+      cockpitUrl: "https://hotbed.semistrict.com/sessions/swift-coral",
+      commands: [
+        {
+          id: "build-exploratio-hzm3",
+          description: "Full bazel test and clippy check",
+          state: "running",
+          node: "ubu2",
+          startedAt,
+          progress: { status: "Building", done: 1557, total: 1561 },
+          cockpitUrl: "https://hotbed.semistrict.com/commands/build-exploratio-hzm3",
+        },
+      ],
+      completedCommands: [],
+    }),
+  );
+  try {
+    await using screen = await render(
+      <div style={{ width: 760 }}>
+        <ThreadNow
+          attention={null}
+          goal={null}
+          work={
+            backgroundWorkNowItems({
+              environmentId: EnvironmentId.make("ubu1"),
+              threadId: ThreadId.make("parent"),
+              locale: "en",
+              tasks: [
+                {
+                  taskId: "thread-watch:mcp:watch-hotbed-1",
+                  kind: "monitor",
+                  description: "Hotbed · build-exploratio-hzm3",
+                  awaited: true,
+                },
+              ],
+              turnItems: [],
+              stopDisabled: false,
+              stopping: false,
+              onStop: async () => undefined,
+              onOpenThread: () => undefined,
+            }).background
+          }
+        />
+      </div>,
+    );
+
+    // The waiting bar upgrades to the live title, progress, and clickable Cockpit link.
+    await screen.getByRole("button", { name: "Full bazel test and clippy check" }).click();
+    expect(openHotbedUrlSpy).toHaveBeenCalledWith(
+      "https://hotbed.semistrict.com/commands/build-exploratio-hzm3",
+      expect.anything(),
+    );
+
+    // Details is always shown even when the line fits, and opens the full Hotbed command row.
+    await screen.getByRole("button", { name: "Details", exact: true }).click();
+    const details = page.getByRole("region", { name: "Background work" });
+    await expect
+      .element(details.getByRole("heading", { name: "Watching 1 Hotbed command" }))
+      .toBeVisible();
+    await expect.element(details.getByText("Full bazel test and clippy check")).toBeVisible();
+    await expect.element(details.getByText("1557/1561")).toBeVisible();
+    await expect
+      .element(details.getByRole("button", { name: "Stop Hotbed command build-exploratio-hzm3" }))
+      .toBeInTheDocument();
+  } finally {
+    hotbedEnabled = false;
+    hotbedConnected = false;
+    hotbedCommandsAtom = Atom.make(AsyncResult.initial<HotbedThreadCommandsResult, never>());
+  }
+});
+
+it("always shows Details for Hotbed fallback, timer, MCP event, and empty group watches", async () => {
+  const futureAt = "2027-01-01T09:00:00.000Z";
+  await using screen = await render(
+    <div style={{ width: 760 }}>
+      <ThreadNow
+        attention={null}
+        goal={null}
+        work={
+          backgroundWorkNowItems({
+            environmentId: EnvironmentId.make("ubu1"),
+            threadId: ThreadId.make("parent"),
+            locale: "en",
+            tasks: [
+              {
+                taskId: "thread-watch:mcp:hb-fallback",
+                kind: "monitor",
+                description: "Hotbed · build-exploratio-hzm3",
+                awaited: true,
+              },
+              {
+                taskId: "thread-watch:mcp:timer-1",
+                kind: "monitor",
+                description: `Timer · ${futureAt}`,
+                awaited: true,
+              },
+              {
+                taskId: "thread-watch:mcp:mcp-1",
+                kind: "monitor",
+                description: "sentry · new_issue · rate limited",
+                awaited: true,
+              },
+              {
+                taskId: "thread-watch:group:grp-1",
+                kind: "monitor",
+                description: "Watching group Release train",
+                awaited: true,
+              },
+            ],
+            turnItems: [],
+            stopDisabled: false,
+            stopping: false,
+            onStop: async () => undefined,
+            onOpenThread: () => undefined,
+          }).background
+        }
+      />
+    </div>,
+  );
+
+  await screen.getByRole("button", { name: "Details", exact: true }).click();
+  const details = page.getByRole("region", { name: "Background work" });
+  await expect
+    .element(details.getByRole("heading", { name: "Watching 1 Hotbed command" }))
+    .toBeVisible();
+  await expect.element(details.getByText("build-exploratio-hzm3")).toBeVisible();
+  await expect.element(details.getByRole("heading", { name: "Watching 1 timer" })).toBeVisible();
+  await expect
+    .element(details.getByRole("heading", { name: "Watching 1 MCP event" }))
+    .toBeVisible();
+  await expect.element(details.getByText("sentry · new_issue")).toBeVisible();
+  await expect.element(details.getByText("rate limited")).toBeVisible();
+  await expect
+    .element(details.getByRole("heading", { name: "Watching 1 thread group" }))
+    .toBeVisible();
+  await expect.element(details.getByText("Release train")).toBeVisible();
 });

@@ -96,7 +96,7 @@ export const linkedEnvironmentsOff = new OrchestratorMcpFailure({
  * looking for the machine it is on takes that one for unlinked.
  */
 export const notListedHint = (hereLabel: string) =>
-  `This machine, ${JSON.stringify(hereLabel)}, is left out: you are already running on it. Any other machine not listed is not linked yet: call t3_environment_link with a hint from the user's words.`;
+  `This machine, ${JSON.stringify(hereLabel)}, is left out: you are already running on it. All other machines signed into the same Dockyard 7 account appear here automatically (no pairing codes or manual linking needed). If another machine is missing, sign both machines into the same Dockyard 7 account.`;
 
 const isRuntimeMode = Schema.is(RuntimeMode);
 
@@ -173,7 +173,7 @@ const make = Effect.gen(function* () {
     if (access === "read-only" || runtimeModeRank(requested) <= runtimeModeRank(access)) return;
     return yield* new OrchestratorMcpFailure({
       code: "runtime_mode_escalation_denied",
-      message: `Linked environment "${label}" was linked with ${access} access, so work there cannot run in ${requested}. Omit runtimeMode to run it at a mode up to ${access}, or link it again with broader access.`,
+      message: `Environment "${label}" allows up to ${access} access from other Dockyard 7 machines, so work there cannot run in ${requested}. Omit runtimeMode to run it at a mode up to ${access}, or raise its inbound peer access in Settings → Environments.`,
     });
   });
 

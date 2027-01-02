@@ -72,6 +72,8 @@ export const workstreamWatchHoldsMigration: SqlMigration = {
 export interface WorkstreamThreadNews {
   readonly status: WorkstreamThreadStatus;
   readonly fromWatch?: boolean;
+  /** A cloud forge tool merged a PR directly, without a local PR watch. */
+  readonly mergedPullRequest?: boolean;
   /** Thread that initiated the latest lifecycle change (`settle`/`unsettle`/`archive`/`unarchive`). */
   readonly lifecycleActorThreadId?: string;
   /** Thread whose agent interrupted the latest turn, when a person did not. */
@@ -122,6 +124,10 @@ export interface WorkstreamThreadsHost {
   readonly hasThread: (threadId: string) => boolean;
   readonly orgIds: (owner: string) => Promise<ReadonlyArray<string>>;
   readonly org: (orgId: string) => WorkstreamThreadsOrg;
+  /** Called with all followed threads once they were read anew. */
+  readonly followed: (threadIds: ReadonlyArray<string>) => void;
+  /** Called each time an organization took the news of a thread. */
+  readonly newsTaken: (threadId: string) => void;
   /** Call after anything changed when to look again. */
   readonly wakeChanged: () => void;
 }
@@ -188,6 +194,16 @@ export class WorkstreamThreads {
 
   followedThreads(): ReadonlyArray<string> {
     return [...new Set(this.rows().map(({ thread_id }) => thread_id))];
+  }
+
+  orgIdsOf(threadId: string): ReadonlyArray<string> {
+    return this.sql
+      .exec<{ org_id: string }>(
+        "SELECT org_id FROM workstream_threads WHERE thread_id = ?",
+        threadId,
+      )
+      .toArray()
+      .map(({ org_id }) => org_id);
   }
 
   describedThreads(): ReadonlyArray<DescribedThread> {
@@ -388,6 +404,7 @@ export class WorkstreamThreads {
     });
     this.retry("refresh", null);
     const after = this.followedThreads();
+    this.host.followed(after);
     const known = new Set(before);
     if (after.length !== known.size || after.some((id) => !known.has(id))) {
       this.link.followedChanged();
@@ -460,6 +477,7 @@ export class WorkstreamThreads {
         row.thread_id,
         row.news,
       );
+      this.host.newsTaken(row.thread_id);
     }
   }
 

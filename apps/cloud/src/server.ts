@@ -1,4 +1,4 @@
-import { CloudMachineDO } from "./durable-objects/cloud-machine-do.ts";
+import { CloudMachineDO } from "./durable-objects/cloud-machine-entry.ts";
 import { HostDO } from "./durable-objects/host-do.ts";
 import { IntegrationDO } from "./durable-objects/integration-do.ts";
 import { integrationApi } from "./http/integration-api.ts";

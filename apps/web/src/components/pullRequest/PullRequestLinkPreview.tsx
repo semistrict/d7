@@ -1,5 +1,8 @@
 import type { PreviewCard as PreviewCardPrimitive } from "@base-ui/react/preview-card";
 import { isAtomCommandInterrupted } from "@t3tools/client-runtime/state/runtime";
+import { pullRequestPreviewLinks } from "@t3tools/client-runtime/thread-pull-requests";
+import { Link } from "@tanstack/react-router";
+import { MessageSquareIcon } from "lucide-react";
 import { T, useMessages, Var } from "gt-react";
 import { parsePullRequestAnchor, pullRequestLinkCommit } from "@t3tools/shared/pullRequestAnchor";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
@@ -8,12 +11,22 @@ import {
   cloneElement,
   useRef,
   useState,
-  type ComponentPropsWithoutRef,
   type MouseEvent,
   type ReactElement,
   type ReactNode,
 } from "react";
 
+import { useQuietVisibleThreadShells } from "~/state/entities";
+import {
+  useThreadAccessById,
+  useWorkstreamDetails,
+  useWorkstreams,
+  useWorkstreamThreadIdsAuthoritative,
+  useWorkstreamThreadIdsByWorkstream,
+} from "../cloud/multiplayer/multiplayerLiveStore";
+import { WorkstreamAvatar } from "../cloud/multiplayer/WorkstreamAvatar";
+import { RichContent } from "../richContent";
+import { useLinkedPullRequestThreads } from "./useLinkedPullRequestThreads";
 import { RelativeTime } from "~/components/RelativeTime";
 import { pullRequestEnvironment, useSharedPullRequestSummary } from "~/state/pullRequests";
 import { useAtomQueryRunner } from "~/state/use-atom-query-runner";
@@ -29,19 +42,19 @@ import {
   resolvePullRequestState,
 } from "./pullRequestPresentation";
 
-interface PullRequestLinkPreviewTarget {
+export interface PullRequestLinkPreviewTarget {
   readonly environmentId: EnvironmentId;
   readonly input: PullRequestRef;
 }
 
-type PullRequestLinkElement = ReactElement<
-  ComponentPropsWithoutRef<"a"> | ComponentPropsWithoutRef<"button">
->;
+export type PullRequestLinkElement = ReactElement;
 
 export function PullRequestLinkPreview({
   link,
   originalUrl,
   target,
+  side = "top",
+  align = "center",
   confirmBeforeOpen,
   startOpen,
   onOpenPullRequest,
@@ -51,6 +64,8 @@ export function PullRequestLinkPreview({
   link: PullRequestLinkElement;
   originalUrl: string;
   target: PullRequestLinkPreviewTarget;
+  side?: "top" | "bottom" | "left" | "right";
+  align?: "start" | "center" | "end";
   confirmBeforeOpen?: boolean;
   /** Called on click; the check it returns says whether the click may still open its result. */
   startOpen?: () => () => boolean;
@@ -94,32 +109,37 @@ export function PullRequestLinkPreview({
   });
   const trigger =
     confirmBeforeOpen === true
-      ? cloneElement(link, {
-          onClick: (event: MouseEvent<HTMLAnchorElement | HTMLButtonElement>) => {
-            if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-            event.preventDefault();
-            event.stopPropagation();
-            if (resolvingClick) return;
-            setOpen(false);
-            setResolvingClick(true);
-            const isCurrent = startOpen?.() ?? (() => true);
-            void readPreview(target)
-              .then(async (result) => {
-                if (isAtomCommandInterrupted(result) || !isCurrent()) return;
-                if (result._tag === "Success" && onOpenPullRequest?.(result.value.url)) return;
-                await onOpenFallback?.(originalUrl);
-              })
-              .catch((error: unknown) => {
-                console.error("[pull-request-link-preview] failed to open link", error);
-              })
-              .finally(() => setResolvingClick(false));
+      ? cloneElement(
+          link as ReactElement<{
+            onClick?: (event: MouseEvent<HTMLAnchorElement | HTMLButtonElement>) => void;
+          }>,
+          {
+            onClick: (event: MouseEvent<HTMLAnchorElement | HTMLButtonElement>) => {
+              if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+              event.preventDefault();
+              event.stopPropagation();
+              if (resolvingClick) return;
+              setOpen(false);
+              setResolvingClick(true);
+              const isCurrent = startOpen?.() ?? (() => true);
+              void readPreview(target)
+                .then(async (result) => {
+                  if (isAtomCommandInterrupted(result) || !isCurrent()) return;
+                  if (result._tag === "Success" && onOpenPullRequest?.(result.value.url)) return;
+                  await onOpenFallback?.(originalUrl);
+                })
+                .catch((error: unknown) => {
+                  console.error("[pull-request-link-preview] failed to open link", error);
+                })
+                .finally(() => setResolvingClick(false));
+            },
           },
-        })
+        )
       : link;
   const preview = previewQuery.data;
   const card = preview ?? summary;
   const showCard = card !== null || (previewQuery.error !== null && fallback !== undefined);
-  const showUrlTooltip = open && previewQuery.error !== null && !showCard;
+  const showUrlTooltip = open && previewQuery.error !== null && !showCard && originalUrl.length > 0;
   const state =
     card === null
       ? null
@@ -148,7 +168,7 @@ export function PullRequestLinkPreview({
         <TooltipPopup side="top">{originalUrl}</TooltipPopup>
       </Tooltip>
       {showCard ? (
-        <PreviewCardPopup align="center" className="w-80 max-w-[calc(100vw-2rem)]">
+        <PreviewCardPopup side={side} align={align} className="w-80 max-w-[calc(100vw-2rem)]">
           <div className="p-3">
             {card === null ? (
               fallback
@@ -195,10 +215,88 @@ export function PullRequestLinkPreview({
                 )}
               </div>
             )}
+            {open ? (
+              <PreviewLinks
+                key={`${target.environmentId}:${card?.url ?? originalUrl}`}
+                target={target}
+                url={card?.url ?? originalUrl}
+                onNavigate={() => setOpen(false)}
+              />
+            ) : null}
           </div>
         </PreviewCardPopup>
       ) : null}
     </PreviewCard>
+  );
+}
+
+const linkClass =
+  "flex min-w-0 items-center gap-1.5 rounded-sm py-1 text-xs text-info hover:underline focus-visible:underline";
+
+function PreviewLinks({
+  target,
+  url,
+  onNavigate,
+}: {
+  target: PullRequestLinkPreviewTarget;
+  url: string;
+  onNavigate: () => void;
+}) {
+  const { linkedThreads, hidingAnywhere } = useLinkedPullRequestThreads(
+    target.environmentId,
+    target.input,
+    url,
+  );
+  const { threads, workstreams } = pullRequestPreviewLinks({
+    environmentId: target.environmentId,
+    url,
+    shells: useQuietVisibleThreadShells(),
+    linkedThreads,
+    hiding: hidingAnywhere,
+    workstreams: useWorkstreams(),
+    members: useWorkstreamThreadIdsByWorkstream(),
+    authoritative: useWorkstreamThreadIdsAuthoritative(),
+    details: useWorkstreamDetails(),
+    access: useThreadAccessById(),
+  });
+  if (!threads.length && !workstreams.size) return null;
+  return (
+    <div className="mt-2 max-h-40 overflow-y-auto overscroll-contain border-t border-border/60 pt-1.5">
+      {threads.map(({ environmentId, threadId, title }) => (
+        <Link
+          key={`${environmentId}:${threadId}`}
+          to="/$environmentId/$threadId"
+          params={{ environmentId, threadId }}
+          className={linkClass}
+          onClick={onNavigate}
+        >
+          <MessageSquareIcon aria-hidden className="size-3.5 shrink-0" />
+          <span className="sr-only">
+            <T>Thread</T>
+          </span>
+          <RichContent inline inert className="truncate">
+            {title}
+          </RichContent>
+        </Link>
+      ))}
+      {Array.from(workstreams, ([workstreamId, title]) => (
+        <Link
+          key={workstreamId}
+          to="/workstreams/$workstreamId"
+          params={{ workstreamId }}
+          className={linkClass}
+          onClick={onNavigate}
+        >
+          <WorkstreamAvatar workstreamId={workstreamId} size={14} className="size-3.5 shrink-0" />
+          <span className="sr-only">
+            <T>Workstream</T>
+          </span>
+          <RichContent inline inert className="truncate">
+            {title}
+          </RichContent>
+        </Link>
+      ))}
+    </div>
   );
 }
 

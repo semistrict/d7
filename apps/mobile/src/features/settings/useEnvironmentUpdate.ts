@@ -112,7 +112,10 @@ export function useEnvironmentUpdate(input: {
         : gt`This connection does not have permission to manage the environment.`;
   const mayCheck =
     outdated ||
-    (allowed && config !== null && managedUpdatesDenial(config.managedPolicy, m) === undefined);
+    (allowed &&
+      config !== null &&
+      config.environment.capabilities.cloudManaged !== true &&
+      managedUpdatesDenial(config.managedPolicy, m) === undefined);
   const checkOnce = useEffectEvent(runCheck);
   const checked = useRef(false);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- looks for an update once, as soon as the open page's connection allows it

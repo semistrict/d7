@@ -1,6 +1,7 @@
 import {
   DEFAULT_CLOUD_REVIEWER,
   type CloudFindingDecision,
+  type CloudFindingKind,
   type CloudFindingQuickAction,
   type CloudFindingSeverity,
   type CloudFindingVerdict,
@@ -26,6 +27,7 @@ import type { WorkstreamShard } from "../workstreams/lunora.ts";
 
 const MAX_TITLE_CHARS = 240;
 const MAX_INSTRUCTIONS_CHARS = 8_000;
+const MAX_USER_GUIDANCE_BYTES = 32 * 1024;
 const MAX_SUMMARY_CHARS = 4_000;
 const MAX_FINDING_TITLE_CHARS = 120;
 const MAX_FINDING_SUMMARY_CHARS = 8_000;
@@ -67,6 +69,8 @@ export interface CloudReviewActor {
 export interface CloudReviewRequestInput {
   readonly title: string;
   readonly instructions?: string | null | undefined;
+  readonly userGuidance?: string | null | undefined;
+  readonly userGuidanceTruncated?: boolean | null | undefined;
   readonly projectId?: string | null | undefined;
   readonly localProjectId?: string | null | undefined;
   readonly repo?: string | null | undefined;
@@ -82,6 +86,7 @@ export interface CloudReviewRequestInput {
 }
 
 export interface CloudReviewFindingInput {
+  readonly kind?: string | undefined;
   readonly title?: string | undefined;
   readonly short_summary?: string | undefined;
   readonly summary?: string | undefined;
@@ -162,6 +167,8 @@ type StoredCloudReviewRow = {
   readonly snapshot_of: string | null;
   readonly title: string;
   readonly instructions: string | null;
+  readonly user_guidance: string | null;
+  readonly user_guidance_truncated: number | null;
   readonly summary: string | null;
   readonly state: string;
   readonly model: string | null;
@@ -263,10 +270,78 @@ function normalizeState(raw: string | null | undefined): CloudReviewState {
   }
 }
 
-function normalizeSeverity(raw: string | null | undefined): CloudFindingSeverity {
+const utf8Encoder = new TextEncoder();
+
+function cleanUserGuidance(
+  value: string | null | undefined,
+  truncatedHint: boolean | null | undefined,
+): { readonly text: string | null; readonly truncated: boolean | null } {
+  if (typeof value !== "string") return { text: null, truncated: null };
+  const trimmed = value.trim();
+  if (trimmed.length === 0) return { text: null, truncated: null };
+  if (utf8Encoder.encode(trimmed).byteLength <= MAX_USER_GUIDANCE_BYTES) {
+    return { text: trimmed, truncated: truncatedHint === true };
+  }
+  const trailer =
+    "\n\n[... truncated to fit the 32 KB limit; use t3_thread_read on the implementer thread to inspect the full user guidance ...]";
+  const maxBodyBytes = Math.max(
+    0,
+    MAX_USER_GUIDANCE_BYTES - utf8Encoder.encode(trailer).byteLength,
+  );
+  let bytes = 0;
+  let endIndex = 0;
+  for (const ch of trimmed) {
+    const chBytes = utf8Encoder.encode(ch).byteLength;
+    if (bytes + chBytes > maxBodyBytes) break;
+    bytes += chBytes;
+    endIndex += ch.length;
+  }
+  return { text: `${trimmed.slice(0, endIndex)}${trailer}`, truncated: true };
+}
+
+function normalizeFindingKind(raw: string | null | undefined): CloudFindingKind {
+  const cleaned = (raw ?? "").trim().toLowerCase().replaceAll("-", "_").replaceAll(" ", "_");
+  if (
+    cleaned === "deviation" ||
+    cleaned === "deviations" ||
+    cleaned === "scope" ||
+    cleaned === "scope_creep" ||
+    cleaned === "requirement_deviation" ||
+    cleaned === "requirements_deviation" ||
+    cleaned === "unrequested" ||
+    cleaned === "creative_interpretation"
+  ) {
+    return "deviation";
+  }
+  if (
+    cleaned === "shortcut" ||
+    cleaned === "shortcuts" ||
+    cleaned === "workaround" ||
+    cleaned === "workarounds" ||
+    cleaned === "craft" ||
+    cleaned === "ownership" ||
+    cleaned === "hack" ||
+    cleaned === "hacks" ||
+    cleaned === "inelegant" ||
+    cleaned === "refactor" ||
+    cleaned === "refactoring" ||
+    cleaned === "tech_debt" ||
+    cleaned === "technical_debt" ||
+    cleaned === "code_smell"
+  ) {
+    return "shortcut";
+  }
+  return "code";
+}
+
+function normalizeSeverity(
+  raw: string | null | undefined,
+  kind: CloudFindingKind = "code",
+): CloudFindingSeverity {
   const cleaned = (raw ?? "").trim().toLowerCase().replaceAll("-", "_");
   if (cleaned === "important" || cleaned === "critical" || cleaned === "high") return "important";
   if (cleaned === "pre_existing" || cleaned === "preexisting") return "pre_existing";
+  if (!cleaned && (kind === "deviation" || kind === "shortcut")) return "important";
   return "nit";
 }
 
@@ -316,12 +391,17 @@ function computeCounts(
   let important = 0;
   let preExisting = 0;
   let nits = 0;
+  let deviations = 0;
+  let shortcuts = 0;
   let open = 0;
   let accepted = 0;
   for (const finding of findings) {
+    // Keep severity totals inclusive of non-code kinds so clients that predate them still see non-zero counts.
     if (finding.severity === "important") important += 1;
     else if (finding.severity === "pre_existing") preExisting += 1;
     else nits += 1;
+    if (finding.kind === "deviation") deviations += 1;
+    else if (finding.kind === "shortcut") shortcuts += 1;
     if (finding.decision === "open") open += 1;
     else if (finding.decision === "accepted") accepted += 1;
   }
@@ -329,6 +409,8 @@ function computeCounts(
     important,
     preExisting,
     nits,
+    ...(deviations > 0 ? { deviations } : {}),
+    ...(shortcuts > 0 ? { shortcuts } : {}),
     open,
     accepted,
     responses: responses.length,
@@ -388,6 +470,8 @@ function reviewSelectSql(whereClause = ""): string {
     json_extract(__doc__, '$.snapshot_of') AS snapshot_of,
     json_extract(__doc__, '$.title') AS title,
     json_extract(__doc__, '$.instructions') AS instructions,
+    json_extract(__doc__, '$.user_guidance') AS user_guidance,
+    json_extract(__doc__, '$.user_guidance_truncated') AS user_guidance_truncated,
     json_extract(__doc__, '$.summary') AS summary,
     json_extract(__doc__, '$.state') AS state,
     json_extract(__doc__, '$.model') AS model,
@@ -423,6 +507,8 @@ function reviewSummarySelectSql(whereClause = ""): string {
     json_extract(__doc__, '$.snapshot_of') AS snapshot_of,
     json_extract(__doc__, '$.title') AS title,
     json_extract(__doc__, '$.instructions') AS instructions,
+    NULL AS user_guidance,
+    NULL AS user_guidance_truncated,
     json_extract(__doc__, '$.summary') AS summary,
     json_extract(__doc__, '$.state') AS state,
     json_extract(__doc__, '$.model') AS model,
@@ -564,8 +650,15 @@ export class CloudReviews {
     const responses = parseJsonArray<CloudReviewResponse>(row.responses_json);
     const events = parseJsonArray<CloudReviewEvent>(row.events_json);
     const walkthrough = this.getWalkthroughSync(row.id);
+    const userGuidance = row.user_guidance ?? undefined;
     return {
       ...base,
+      ...(userGuidance !== undefined
+        ? {
+            userGuidance,
+            userGuidanceTruncated: Boolean(row.user_guidance_truncated),
+          }
+        : {}),
       reviewers: fullReviewers,
       responses,
       events,
@@ -893,6 +986,7 @@ export class CloudReviews {
     const head = cleanStr(input.head, 80) ?? null;
     const snapshotOf = cleanStr(input.snapshotOf, 80) ?? null;
     const instructions = cleanStr(input.instructions, MAX_INSTRUCTIONS_CHARS) ?? null;
+    const guidance = cleanUserGuidance(input.userGuidance, input.userGuidanceTruncated);
     const implementerModel = cleanStr(input.implementerModel ?? actor.model, 160) ?? null;
     const requestedThreadId = cleanStr(input.requestedThreadId ?? actor.threadId, 256) ?? null;
     const implementerThreadId =
@@ -916,6 +1010,12 @@ export class CloudReviews {
           snapshot_of: snapshotOf,
           title,
           instructions,
+          ...(guidance.text !== null
+            ? {
+                user_guidance: guidance.text,
+                user_guidance_truncated: guidance.truncated,
+              }
+            : {}),
           summary: null,
           state: "requested",
           model: null,
@@ -1114,8 +1214,9 @@ export class CloudReviews {
         raw.failureScenario ?? raw.failure_scenario,
         MAX_FINDING_SUMMARY_CHARS,
       );
+      const kind = normalizeFindingKind(raw.kind);
       const category = cleanStr(raw.category, 64);
-      const severity = normalizeSeverity(raw.severity);
+      const severity = normalizeSeverity(raw.severity, kind);
       const verdict = normalizeVerdict(raw.verdict);
       const locations: CloudReviewLocation[] = [];
       if (raw.locations && raw.locations.length > 0) {
@@ -1155,6 +1256,7 @@ export class CloudReviews {
       }
       added.push({
         id: nextFindingId,
+        ...(kind !== "code" ? { kind } : {}),
         title,
         severity,
         decision: "open",

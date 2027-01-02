@@ -10,6 +10,7 @@ import {
   sentMessageFromToolItem,
   toolOutputImages,
   toolOutputIndicatesFailure,
+  workstreamCloseSuggestionFromToolItem,
 } from "./toolOutput.ts";
 
 describe("compactDynamicToolOutput", () => {
@@ -58,6 +59,35 @@ describe("compactDynamicToolOutput", () => {
     const toolName = "mcp__t3-code__t3_widget_set";
     const wire = compactDynamicToolOutput({ content }, toolName);
     expect(homeWidgetIdFromToolItem({ toolName, output: wire })).toBe("home-widget:1");
+  });
+
+  it("keeps a workstream close suggestion through compaction and drops errors", () => {
+    const suggestion = {
+      workstreamId: "ws_release",
+      title: "Release v2",
+      summary: "All tasks done and PRs merged.",
+      completedTaskCount: 4,
+      openThreadCount: 2,
+    };
+    const content = JSON.stringify({ result: null, workstreamCloseSuggestion: suggestion });
+    const toolName = "mcp__t3-code__d7_transact";
+    const wire = compactDynamicToolOutput({ content }, toolName);
+    expect(workstreamCloseSuggestionFromToolItem({ toolName, output: wire })).toEqual(suggestion);
+    expect(workstreamCloseSuggestionFromToolItem({ toolName: "execute", output: content })).toEqual(
+      suggestion,
+    );
+    expect(
+      workstreamCloseSuggestionFromToolItem({
+        toolName,
+        output: { isError: true, structuredContent: { workstreamCloseSuggestion: suggestion } },
+      }),
+    ).toBeUndefined();
+    expect(
+      workstreamCloseSuggestionFromToolItem({
+        toolName: "mcp__t3-code__d7_get_workstream",
+        output: wire,
+      }),
+    ).toBeUndefined();
   });
 
   it("keeps explicit envelope failure while dropping error text and arbitrary output", () => {

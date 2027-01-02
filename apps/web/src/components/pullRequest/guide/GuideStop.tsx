@@ -21,6 +21,7 @@ import { cn } from "~/lib/utils";
 import { textDirection } from "~/textDirection";
 
 import { DiffWorkerPoolProvider } from "../../DiffWorkerPoolProvider";
+import { ProseQuoteSource } from "../../chat/ProseSelectionScope";
 import { Alert, AlertDescription, AlertTitle } from "../../ui/alert";
 import { Button } from "../../ui/button";
 import { Kbd } from "../../ui/kbd";
@@ -139,25 +140,27 @@ export function GuideStop({
           </CollapsiblePanel>
         </Collapsible>
 
-        <div className="flex max-w-[60rem] flex-col gap-2">
+        <ProseQuoteSource label="guide" className="flex max-w-[60rem] flex-col gap-2">
           <h2 className="text-lg font-semibold text-foreground">{stop.title}</h2>
           {stop.summary.trim() !== "" ? (
             <div className="text-sm text-muted-foreground">
-              <GuideProse text={stop.summary} />
+              <GuideProse text={stop.summary} citeable={false} />
             </div>
           ) : null}
-        </div>
+        </ProseQuoteSource>
 
         {stop.attention !== null ? (
-          <Alert controlAlignment="first-line">
-            <EyeIcon />
-            <AlertTitle>{resolve(ATTENTION_LABELS[stop.attention.kind])}</AlertTitle>
-            <AlertDescription>
-              <div>
-                <GuideProse text={stop.attention.note} />
-              </div>
-            </AlertDescription>
-          </Alert>
+          <ProseQuoteSource label="guide">
+            <Alert controlAlignment="first-line">
+              <EyeIcon />
+              <AlertTitle>{resolve(ATTENTION_LABELS[stop.attention.kind])}</AlertTitle>
+              <AlertDescription>
+                <div>
+                  <GuideProse text={stop.attention.note} citeable={false} />
+                </div>
+              </AlertDescription>
+            </Alert>
+          </ProseQuoteSource>
         ) : null}
 
         {stop.excerpts.length > 0 ? (

@@ -1,6 +1,8 @@
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { composerCodeBlockRanges } from "@t3tools/shared/composerCodeFence";
 import { excludeOverlappingRanges } from "@t3tools/shared/composerInlineTokens";
 import { UNFINISHED_DRIVE_PATH } from "@t3tools/shared/markdownLinks";
+import { formatThreadLink } from "@t3tools/shared/threadLinks";
 export { parseWorkstreamLinkHref, type WorkstreamLink } from "@t3tools/shared/workstreamLinks";
 
 export type DockyardEntityKind =
@@ -123,6 +125,9 @@ export function dockyardReferencesToPlainText(
   return result + text.slice(cursor);
 }
 
+/** Where a client without an organization address of its own opens D7 Cloud pages. */
+export const DOCKYARD_ORIGIN = "https://d7.semistrict.com";
+
 /** Builds a shareable URL for a Dockyard 7 workstream (optionally targeting an item). */
 export function buildWorkstreamShareUrl(input: {
   readonly workstreamId: string;
@@ -143,14 +148,35 @@ const escapeMarkdownLinkLabel = (label: string) =>
         : `\\${character}`,
     );
 
-/** Formats a workstream or workstream-item reference as a Markdown link for clipboard copy. */
+/**
+ * Formats a workstream or workstream-item reference as a Markdown link. Text that leaves the app,
+ * such as a copy, needs an `origin`; text the app itself renders does not.
+ */
 export function formatWorkstreamMarkdownLink(input: {
   readonly workstreamId: string;
   readonly title: string;
-  readonly origin: string;
+  readonly origin?: string | undefined;
   readonly itemId?: string | undefined;
 }): string {
-  const url = buildWorkstreamShareUrl(input);
+  const url = buildWorkstreamShareUrl({ ...input, origin: input.origin ?? "" });
   const label = escapeMarkdownLinkLabel(input.title);
   return label ? `[${label}](${url})` : url;
+}
+
+/**
+ * A Markdown link to a thread as D7 Cloud names it, for text the app renders. Without the thread's
+ * machine there is nothing to open, so the title stays plain text.
+ */
+export function sharedThreadLink(
+  thread: { readonly environmentId: string | null; readonly threadId: string | null },
+  title: string,
+): string {
+  if (!thread.environmentId || !thread.threadId) return escapeMarkdownLinkLabel(title);
+  return formatThreadLink(
+    {
+      environmentId: EnvironmentId.make(thread.environmentId),
+      threadId: ThreadId.make(thread.threadId),
+    },
+    title,
+  );
 }

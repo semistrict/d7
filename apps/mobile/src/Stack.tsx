@@ -140,7 +140,6 @@ import {
 } from "./features/settings/SettingsEnvironmentSubpages";
 import { SettingsDiffsRouteScreen } from "./features/settings/SettingsDiffsRouteScreen";
 import { SettingsFollowUpRouteScreen } from "./features/settings/SettingsFollowUpRouteScreen";
-import { SettingsLinkEnvironmentRouteScreen } from "./features/settings/SettingsLinkEnvironmentRouteScreen";
 import { SettingsLanguageRouteScreen } from "./features/settings/SettingsLanguageRouteScreen";
 import {
   SettingsEnvironmentMaintenanceRouteScreen,
@@ -214,7 +213,6 @@ const ROUTE_TITLES: Readonly<Record<string, string | Msg>> = {
   SettingsAccessClient: msg("Client"),
   SettingsAccessPermissions: msg("Your permissions"),
   SettingsPairingLink: msg("New pairing link"),
-  SettingsLinkEnvironment: msg("Link an environment"),
   SettingsLinkedEnvironments: msg("Linked environments"),
   SettingsEnvironmentRoute: msg({ context: "a way to reach a machine" })`Route`,
   SettingsEnvironmentDiagnosis: msg("What went wrong"),
@@ -335,10 +333,6 @@ const SETTINGS_SCREENS = {
   }),
   SettingsPairingLink: createNativeStackScreen({
     screen: SettingsPairingLinkRouteScreen,
-    options: settingsPage(),
-  }),
-  SettingsLinkEnvironment: createNativeStackScreen({
-    screen: SettingsLinkEnvironmentRouteScreen,
     options: settingsPage(),
   }),
   SettingsLinkedEnvironments: createNativeStackScreen({

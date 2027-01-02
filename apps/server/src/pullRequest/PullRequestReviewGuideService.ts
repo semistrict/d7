@@ -21,9 +21,12 @@ import {
 } from "@t3tools/contracts/pullRequest";
 import type {
   PullRequestReviewGuide,
+  PullRequestReviewGuideAgent,
   PullRequestReviewGuideResult,
   PullRequestReviewGuideRun,
 } from "@t3tools/contracts/pullRequestReviewGuide";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import type { ThreadPullRequestKey } from "@t3tools/contracts/threadPullRequest";
 import type { ReviewGuideStackLayer } from "@t3tools/provider-core/server/textGeneration";
 import { withoutRemoteUrlCredentials } from "@t3tools/shared/cloneUrl";
@@ -31,6 +34,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
 
+import * as CloudReviewGuides from "../cloud/CloudReviewGuides.ts";
 import * as ServerConfig from "../config.ts";
 import * as PullRequestReviewGuides from "../persistence/PullRequestReviewGuides.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -43,7 +47,12 @@ import { PATCH_RENDER_PREFIX_ARGS } from "../vcs/GitVcsDriverCore.ts";
 import * as PullRequestService from "./PullRequestService.ts";
 import { ownPullRequestRepositories, pullRequestSyncKey } from "./pullRequestSyncKey.ts";
 import { reviewGuideInputFromPullRequest } from "./pullRequestReviewGuideInput.ts";
-import { normalizeReviewGuide, parseReviewGuideChange } from "./pullRequestReviewGuideNormalize.ts";
+import {
+  normalizeReviewGuide,
+  parseReviewGuideChange,
+  type ReviewGuideChange,
+  type ReviewGuideFileContents,
+} from "./pullRequestReviewGuideNormalize.ts";
 
 const COMMIT_HASH_PATTERN = /^[0-9a-f]{7,64}$/;
 
@@ -82,9 +91,44 @@ const nowIso = Clock.currentTimeMillis.pipe(
   Effect.map((millis) => DateTime.formatIso(DateTime.makeUnsafe(millis))),
 );
 
+const DRIVER_LABELS: Readonly<Record<string, string>> = {
+  codex: "Codex",
+  claudeAgent: "Claude",
+  antigravity: "Antigravity",
+  opencode: "OpenCode",
+  cursor: "Cursor",
+  kiro: "Kiro",
+  muse: "Muse",
+  pi: "Pi",
+};
+
+function resolveGuideAgent(
+  modelSelection: ModelSelection,
+  providers: ReadonlyArray<ServerProvider>,
+): PullRequestReviewGuideAgent {
+  const provider = providers.find(
+    (candidate) => candidate.instanceId === modelSelection.instanceId,
+  );
+  const modelEntry = provider?.models.find((candidate) => candidate.slug === modelSelection.model);
+  const providerKey = provider?.driver ?? modelSelection.instanceId;
+  const providerLabel = provider?.displayName ?? DRIVER_LABELS[providerKey];
+  const primitiveOptions: Record<string, string | number | boolean | null> = {};
+  for (const option of modelSelection.options ?? []) {
+    primitiveOptions[option.id] = option.value;
+  }
+  return {
+    provider: providerKey,
+    ...(providerLabel ? { providerLabel } : {}),
+    model: modelSelection.model,
+    ...(modelEntry?.name ? { modelLabel: modelEntry.name } : {}),
+    ...(Object.keys(primitiveOptions).length > 0 ? { options: primitiveOptions } : {}),
+  };
+}
+
 const make = Effect.gen(function* () {
   const pullRequests = yield* PullRequestService.PullRequestService;
   const guides = yield* PullRequestReviewGuides.PullRequestReviewGuideRepository;
+  const cloudGuides = yield* Effect.serviceOption(CloudReviewGuides.CloudReviewGuides);
   const projects = yield* ProjectService.ProjectService;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
@@ -96,6 +140,9 @@ const make = Effect.gen(function* () {
   const serviceScope = yield* Effect.scope;
   const random = yield* SecureRandom.SecureRandom;
   const runs = yield* Ref.make<ReadonlyMap<string, PullRequestReviewGuideRun>>(new Map());
+  // Tracks the cloud revision observed when a local guide write failed to publish, so subsequent
+  // reads keep that local rewrite visible until cloud advances to a newer revision.
+  const unsyncedLocalBaselines = yield* Ref.make<ReadonlyMap<string, number | null>>(new Map());
   // Serialize claims and guide writes so a newer claim cannot steal ownership between checking and storing.
   const ownership = yield* Semaphore.make(1);
 
@@ -132,7 +179,7 @@ const make = Effect.gen(function* () {
     },
   );
 
-  const readStored = (key: ThreadPullRequestKey) =>
+  const readLocalStored = (key: ThreadPullRequestKey) =>
     guides.get(key).pipe(
       Effect.mapError(
         (cause) =>
@@ -145,12 +192,79 @@ const make = Effect.gen(function* () {
       Effect.map(Option.getOrNull),
     );
 
+  const clearUnsyncedBaseline = (keyId: string) =>
+    Ref.update(unsyncedLocalBaselines, (map) => {
+      if (!map.has(keyId)) return map;
+      const next = new Map(map);
+      next.delete(keyId);
+      return next;
+    });
+
+  const recordUnsyncedBaseline = (keyId: string, revision: number | null) =>
+    Ref.update(unsyncedLocalBaselines, (map) => {
+      const next = new Map(map);
+      next.set(keyId, revision);
+      return next;
+    });
+
+  const readStored = Effect.fn("PullRequestReviewGuideService.readStored")(function* (
+    key: ThreadPullRequestKey,
+    localProjectId: string,
+  ) {
+    const keyId = keyString(key);
+    const localPromise = readLocalStored(key);
+    if (Option.isSome(cloudGuides) && (yield* cloudGuides.value.isLinked)) {
+      const [cloudResult, localGuide] = yield* Effect.all(
+        [
+          cloudGuides.value.get(key, { localProjectId }).pipe(
+            Effect.asSome,
+            Effect.catch((error) =>
+              Effect.logWarning("Could not read review guide from D7 Cloud; falling back locally", {
+                key: keyId,
+                reason: error.reason,
+              }).pipe(Effect.as(Option.none<CloudReviewGuides.CloudReviewGuideGetResult>())),
+            ),
+          ),
+          localPromise,
+        ],
+        { concurrency: "unbounded" },
+      );
+      if (Option.isSome(cloudResult)) {
+        const cloudGuide = Option.getOrNull(cloudResult.value.guide);
+        const cloudRevision = cloudResult.value.revision;
+        if (cloudGuide === null) {
+          return localGuide;
+        }
+        if (localGuide === null) {
+          return cloudGuide;
+        }
+        const baselines = yield* Ref.get(unsyncedLocalBaselines);
+        if (baselines.has(keyId)) {
+          const recordedBaseline = baselines.get(keyId) ?? null;
+          if (recordedBaseline === cloudRevision) {
+            return localGuide;
+          }
+          yield* clearUnsyncedBaseline(keyId);
+          return cloudGuide;
+        }
+        const localMs = Date.parse(localGuide.generatedAt);
+        const cloudMs = Date.parse(cloudGuide.generatedAt);
+        if (Number.isFinite(localMs) && Number.isFinite(cloudMs) && localMs > cloudMs) {
+          return localGuide;
+        }
+        return cloudGuide;
+      }
+      return localGuide;
+    }
+    return yield* localPromise;
+  });
+
   const get: PullRequestReviewGuideService["Service"]["get"] = Effect.fn(
     "PullRequestReviewGuideService.get",
   )(function* (input) {
     const { key } = yield* keyFor(input);
     const [guide, detail, current] = yield* Effect.all(
-      [readStored(key), pullRequests.detail(input), Ref.get(runs)],
+      [readStored(key, input.projectId), pullRequests.detail(input), Ref.get(runs)],
       { concurrency: "unbounded" },
     );
     return {
@@ -449,6 +563,68 @@ const make = Effect.gen(function* () {
     return parseReviewGuideChange(nameOnly, patch);
   });
 
+  const readReferencedFiles = Effect.fn("PullRequestReviewGuideService.readReferencedFiles")(
+    function* (
+      cwd: string,
+      baseCommit: string,
+      generated: TextGeneration.ReviewGuideGenerationResult,
+      change: ReviewGuideChange,
+    ) {
+      const changed = new Set(change.files);
+      const needed = new Map<string, Set<"new" | "old">>();
+      for (const stop of generated.stops) {
+        for (const excerpt of stop.excerpts) {
+          if (!changed.has(excerpt.path)) continue;
+          let sides = needed.get(excerpt.path);
+          if (sides === undefined) {
+            sides = new Set();
+            needed.set(excerpt.path, sides);
+          }
+          sides.add(excerpt.side);
+        }
+      }
+      const entries = [...needed.entries()].flatMap(([filePath, sides]) =>
+        [...sides].map((side) => ({ filePath, side })),
+      );
+      const loaded = yield* Effect.forEach(
+        entries,
+        ({ filePath, side }) => {
+          const revision = side === "new" ? "HEAD" : baseCommit;
+          const gitPath = side === "new" ? filePath : (change.oldPaths.get(filePath) ?? filePath);
+          return git
+            .execute({
+              operation: "PullRequestReviewGuideService.readFile",
+              cwd,
+              args: ["cat-file", "blob", `${revision}:${gitPath}`],
+              timeoutMs: 15_000,
+              maxOutputBytes: 16 * 1024 * 1024,
+            })
+            .pipe(
+              Effect.map((result) => ({
+                filePath,
+                side,
+                // A truncated or binary file cannot safely verify whole-file match uniqueness.
+                content:
+                  result.stdoutTruncated || result.stdout.includes("\0")
+                    ? undefined
+                    : result.stdout,
+              })),
+              Effect.orElseSucceed(() => ({ filePath, side, content: undefined })),
+            );
+        },
+        { concurrency: 8 },
+      );
+      const contents = new Map<string, { new?: string | undefined; old?: string | undefined }>();
+      for (const { filePath, side, content } of loaded) {
+        if (content === undefined) continue;
+        const entry = contents.get(filePath) ?? {};
+        entry[side] = content;
+        contents.set(filePath, entry);
+      }
+      return contents as ReadonlyMap<string, ReviewGuideFileContents>;
+    },
+  );
+
   const write = Effect.fn("PullRequestReviewGuideService.write")(function* (
     input: PullRequestRef,
     key: ThreadPullRequestKey,
@@ -459,6 +635,13 @@ const make = Effect.gen(function* () {
     runId: string,
     owns: Effect.Effect<boolean>,
   ) {
+    const cloudBaseline =
+      Option.isSome(cloudGuides) && (yield* cloudGuides.value.isLinked)
+        ? yield* cloudGuides.value.get(key, { localProjectId: input.projectId }).pipe(
+            Effect.map((res) => ({ revision: res.revision, orgId: res.orgId })),
+            Effect.orElseSucceed(() => null),
+          )
+        : null;
     const [activity, settings, providers, stack] = yield* Effect.all(
       [
         pullRequests.activity(input),
@@ -474,7 +657,7 @@ const make = Effect.gen(function* () {
       providers,
       input.projectId,
     );
-    const { generated, change } = yield* checkoutHead(
+    const { generated, change, fileContents } = yield* checkoutHead(
       workspaceRoot,
       locator,
       detail,
@@ -498,19 +681,69 @@ const make = Effect.gen(function* () {
             change: readChange(checkout.path, checkout.baseCommit),
           },
           { concurrency: "unbounded" },
+        ).pipe(
+          Effect.flatMap(({ generated, change }) =>
+            readReferencedFiles(checkout.path, checkout.baseCommit, generated, change).pipe(
+              Effect.map((fileContents) => ({ generated, change, fileContents })),
+            ),
+          ),
         ),
       ),
       Effect.scoped,
     );
-    const guide: PullRequestReviewGuide = {
+    const normalized = normalizeReviewGuide(generated, change, fileContents);
+    if (normalized.rejectedMatches.length > 0) {
+      yield* Effect.logWarning("Review guide dropped invalid or non-distinct match lines", {
+        key: keyString(key),
+        rejectedCount: normalized.rejectedMatches.length,
+        rejected: normalized.rejectedMatches,
+      });
+    }
+    const effectiveModelSelection = generated.modelSelection ?? modelSelection;
+    const draftGuide: PullRequestReviewGuide = {
       headSha,
       generatedAt: yield* nowIso,
-      modelSelection,
-      ...normalizeReviewGuide(generated, change),
+      modelSelection: effectiveModelSelection,
+      agent: resolveGuideAgent(effectiveModelSelection, providers),
+      stops: normalized.stops,
     };
+    const keyId = keyString(key);
     yield* ownership.withPermits(1)(
       Effect.gen(function* () {
-        if (yield* owns) yield* guides.put(key, guide);
+        if (!(yield* owns)) return;
+        if (Option.isSome(cloudGuides) && (yield* cloudGuides.value.isLinked)) {
+          const putResult = yield* cloudGuides.value
+            .put(key, draftGuide, {
+              localProjectId: input.projectId,
+              ...(cloudBaseline?.orgId ? { orgId: cloudBaseline.orgId } : {}),
+              ...(cloudBaseline ? { expectedRevision: cloudBaseline.revision } : {}),
+            })
+            .pipe(Effect.result);
+          if (Result.isSuccess(putResult)) {
+            yield* clearUnsyncedBaseline(keyId);
+            if (putResult.success._tag === "Saved") {
+              if (yield* owns) yield* guides.put(key, putResult.success.guide);
+              return;
+            }
+            yield* Effect.logInfo(
+              "Skipped publishing stale review guide; kept newer shared guide from D7 Cloud",
+              { key: keyId, revision: putResult.success.revision },
+            );
+            if (putResult.success.guide !== null && (yield* owns)) {
+              yield* guides.put(key, putResult.success.guide);
+            }
+            return;
+          }
+          yield* Effect.logWarning(
+            "Could not store review guide in D7 Cloud; saving locally instead",
+            {
+              key: keyId,
+              reason: putResult.failure.reason,
+            },
+          );
+          yield* recordUnsyncedBaseline(keyId, cloudBaseline?.revision ?? null);
+        }
+        if (yield* owns) yield* guides.put(key, draftGuide);
       }),
     );
   });
@@ -546,9 +779,12 @@ const make = Effect.gen(function* () {
     const locator = yield* requireOwnRepository(key, identity);
     const runKey = keyString(key);
     yield* pullRequests.invalidate({ reference: input });
-    const [detail, stored] = yield* Effect.all([pullRequests.detail(input), readStored(key)], {
-      concurrency: "unbounded",
-    });
+    const [detail, stored] = yield* Effect.all(
+      [pullRequests.detail(input), readStored(key, input.projectId)],
+      {
+        concurrency: "unbounded",
+      },
+    );
     const currentHeadSha = detail.headSha ?? null;
     if (currentHeadSha === null) {
       return yield* new PullRequestOperationError({

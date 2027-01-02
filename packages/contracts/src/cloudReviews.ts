@@ -1,6 +1,6 @@
 import * as Schema from "effect/Schema";
 
-import { ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { ForwardCompatibleOptional, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
 
 export const CloudReviewState = Schema.Literals([
   "requested",
@@ -14,6 +14,12 @@ export type CloudReviewState = typeof CloudReviewState.Type;
 
 export const CloudFindingSeverity = Schema.Literals(["important", "pre_existing", "nit"]);
 export type CloudFindingSeverity = typeof CloudFindingSeverity.Type;
+
+export const CLOUD_FINDING_KINDS = ["code", "deviation", "shortcut"] as const;
+export const CloudFindingKind = Schema.Literals(CLOUD_FINDING_KINDS);
+export type CloudFindingKind = typeof CloudFindingKind.Type;
+
+export const CLOUD_REVIEW_FINDING_KINDS_HEADER = "X-D7-Review-Finding-Kinds";
 
 export const CloudFindingVerdict = Schema.Literals(["confirmed", "plausible"]);
 export type CloudFindingVerdict = typeof CloudFindingVerdict.Type;
@@ -58,6 +64,7 @@ export type CloudReviewLocation = typeof CloudReviewLocation.Type;
 
 export const CloudReviewFinding = Schema.Struct({
   id: Schema.Number,
+  kind: ForwardCompatibleOptional(CloudFindingKind),
   title: Schema.String,
   summary: Schema.optionalKey(Schema.String),
   failureScenario: Schema.optionalKey(Schema.String),
@@ -103,6 +110,8 @@ export const CloudReviewCounts = Schema.Struct({
   important: Schema.Number,
   preExisting: Schema.Number,
   nits: Schema.Number,
+  deviations: Schema.optionalKey(Schema.Number),
+  shortcuts: Schema.optionalKey(Schema.Number),
   open: Schema.Number,
   accepted: Schema.Number,
   responses: Schema.Number,
@@ -234,6 +243,8 @@ export type CloudReview = typeof CloudReview.Type;
 
 export const CloudReviewDetail = Schema.Struct({
   ...CloudReview.fields,
+  userGuidance: Schema.optionalKey(Schema.String),
+  userGuidanceTruncated: Schema.optionalKey(Schema.Boolean),
   responses: Schema.Array(CloudReviewResponse),
   events: Schema.Array(CloudReviewEvent),
   walkthrough: Schema.NullOr(CloudReviewWalkthrough),

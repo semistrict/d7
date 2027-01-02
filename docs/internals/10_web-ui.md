@@ -50,6 +50,52 @@ and density. Slots that need a control render `Button`.
 expansion and dismissal transitions. Put buttons like Retry in the stack item's `actions`.
 Pass `onDismiss` and `dismissLabel` for a labeled `ComposerBanner.Dismiss` button.
 
+## Text
+
+Text outside a conversation renders through [RichText](../../apps/web/src/components/RichText.tsx),
+which is chat's own renderer. Markdown, URLs, `@mentions` and links to threads, workstreams, tasks,
+issues and pull requests then work the same everywhere. Fix a gap in `ChatMarkdown`, not with a
+second parser or a hand-built link.
+
+- Use `inline` inside a line or label and `inert` inside something that is itself clickable.
+- Toasts and composer banners already render a string title or description this way. A slot that
+  takes a string or an element uses [RichContent](../../apps/web/src/components/richContent.tsx).
+  So does anything `ChatMarkdown` imports, such as its chips: importing `RichText` there is a
+  cycle, which deadlocks tests that mock a module in it. The root provides the renderer instead.
+- Name what the text is about with a link, never just "thread". Interpolate `formatThreadLink`,
+  `formatWorkstreamMarkdownLink` (with `itemId` for a task) or `sharedThreadLink` into the
+  message: `` gt`Answer sent to ${{ thread: link }}` ``. When a toast's title reads better alone,
+  as in "Failed to archive thread", pass the link as `data.about`.
+- Errors, paths and other machine text use `literal`, which shows them as written. Read as Markdown,
+  `__tests__` loses its underscores. A toast's error description is always literal. Other toasts set
+  `literalDescription`.
+- Raw text stays for code, logs and file contents, for a guest's unapproved message, and where a link
+  cannot go: native dialogs, OS notifications and tooltips. Counts ("3 threads"), "this thread" on its own
+  page and deleted or private things have nothing to open.
+- Agent- and user-authored prose surfaces (PR descriptions, PR review guides, issues, cloud reviews)
+  mount [CiteableProseRegion](../../apps/web/src/components/chat/ProseSelectionScope.tsx) so
+  non-inline, non-inert `RichText` blocks and `ProseQuoteSource` sections inherit Cite and Ask in side
+  chat from `ProseSelectionActionsContext` (provided by `ChatView`, or a surface's own fallback actions).
+
+Mobile renders such text with `SelectableMarkdownText` in `apps/mobile` and `MessageMarkdown` in
+`apps/mobile-nitro`.
+
+## Entity links and hover previews
+
+Direct links or references to special entities with hover previews — pull requests, issues,
+threads, workstreams and workstream items — render through
+[EntityLink](../../apps/web/src/components/entityLinks/EntityLink.tsx) (or its typed facades
+`PullRequestLink`, `IssueLink`, `ThreadLink`, `WorkstreamLink` and `WorkstreamItemLink`), never a
+raw `<a>`, `<button>` or router `<Link>`.
+
+- Each facade owns hover preview resolution, panel preloading and canonical navigation (in-app
+  panel opening for pull requests and issues, side-chat routing for threads, merged-workstream
+  redirects for workstreams).
+- Pass a custom trigger element via `render` (such as `<Button>`, `<Badge>`, `<ContextChip>` or
+  `<InlineButton>`) so the hover preview stays attached without duplicating preview wiring.
+- Keep `entityLinks/` free of `RichText` / `ChatMarkdown` imports: `ChatMarkdown` imports from
+  `entityLinks/`, and importing back creates a cycle.
+
 ## Handlers in large components
 
 V8 gives every closure created in one render a single shared scope. A memoized handler keeps

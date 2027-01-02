@@ -23,6 +23,14 @@ const matchesNameSegment = (name: string, term: string): boolean => {
   return false;
 };
 
+/** Whether a word starts with the term, so that "review" finds "code reviews" but not "preview". */
+const startsWord = (text: string, term: string): boolean => {
+  for (let at = text.indexOf(term); at !== -1; at = text.indexOf(term, at + 1)) {
+    if (at === 0 || !/[a-z0-9]/u.test(text[at - 1]!)) return true;
+  }
+  return false;
+};
+
 const score = (tool: NamedTool, terms: ReadonlyArray<string>) => {
   const name = tool.name.toLowerCase();
   const description = tool.description.toLowerCase();
@@ -30,8 +38,9 @@ const score = (tool: NamedTool, terms: ReadonlyArray<string>) => {
   for (const term of terms) {
     if (term === name) total += 100;
     else if (matchesNameSegment(name, term)) total += 10;
-    else if (name.includes(term)) total += 3;
-    else if (description.includes(term)) total += 1;
+    else if (startsWord(name, term)) total += 3;
+    else if (startsWord(description, term)) total += 2;
+    else if (name.includes(term) || description.includes(term)) total += 1;
   }
   return total;
 };

@@ -8,6 +8,7 @@ import {
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import { ScheduledTask } from "@t3tools/contracts/scheduledTask";
 import { SourceControlDiscoveryResult } from "@t3tools/contracts/sourceControl";
+import type { WorkstreamThreadFacts } from "@t3tools/contracts/workstreams";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 import {
@@ -17,7 +18,7 @@ import {
 } from "@t3tools/shared/dpop";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import type { PiTurn } from "@t3tools/contracts/cloudPiProcess";
-import type { AppEnv } from "../env.ts";
+import type { AppEnv, LinuxVmDoExecOptions } from "../env.ts";
 import {
   buildCloudPiServerProvider,
   createCloudPiModels,
@@ -47,6 +48,7 @@ import {
   machineTransport,
 } from "../http/machines.ts";
 import { createDurableObjectState, upgradeSocket } from "../testing/durableObject.ts";
+import type { TransactReply, TransactRequest } from "../transact/transact.ts";
 
 const decodeThreadProjection = Schema.decodeUnknownSync(
   Schema.toCodecJson(OrchestrationV2ThreadProjectionJson),
@@ -124,10 +126,12 @@ describe("CloudMachineDO", () => {
     vi.restoreAllMocks();
   });
 
-  it("enforces DPoP relay auth, single-use bootstrap exchange, JTI replay defense, and runs all 192 statev2.sqlite migrations", async () => {
+  it("initializes the Worker entry before discovery, enforces relay auth and runs the server migrations", async () => {
+    const { CloudMachineDO: Entry } = await import("./cloud-machine-entry.ts");
     const ctx = createDurableObjectState();
     const env = makeTestEnv();
-    const machine = new CloudMachineDO(ctx, env);
+    const machine = new Entry(ctx, env);
+    await ctx.ready();
     const baseUrl = "https://m-c0d000000000000000000000000000000000000000000001.d7.example";
 
     // Unenrolled rejects everything with 404.
@@ -1291,14 +1295,12 @@ describe("CloudMachineDO", () => {
     expect(collabWs.sent.some((raw) => raw.includes('"type":"revoked"'))).toBe(true);
   });
 
-  it("wires full d7_*, t3_*, forge, cron alarm, and env.BROWSER preview extensions", async () => {
+  it("wires d7_transact, t3_*, forge, cron alarm, and env.BROWSER preview extensions", async () => {
     const state = createDurableObjectState();
     runSqlMigrations(state.storage.sql, [...CLOUD_THREAD_TOOLS_MIGRATIONS]);
 
-    // 1. Workstream extension registers all d7_* tools (including coordinator checkpoint & events) with role enforcement.
-    const createdItems: Array<string> = [];
-    const suggestedTitles: Array<string> = [];
-    const unlinkedWorkstreams: Array<string> = [];
+    // 1. The workstream extension runs code against the organization as the cloud thread.
+    const transactions: Array<TransactRequest> = [];
     const orgMock = {
       getActiveMemberAccess: async () => ({
         role: "admin",
@@ -1306,72 +1308,44 @@ describe("CloudMachineDO", () => {
         permissions: ["org:manage", "threads:read", "threads:write"],
         isAdmin: true,
       }),
-      listWorkstreams: async () => [{ id: "ws_1", title: "Alpha" }],
-      listWorkstreamsWithThreads: async () => [{ id: "ws_1", title: "Alpha", threads: [] }],
-      createWorkstream: async (input: { title: string }) => ({ id: "ws_new", title: input.title }),
-      deleteWorkstream: async () => true,
-      addWorkstreamItem: async (_wsId: string, input: { title: string }) => {
-        createdItems.push(input.title);
-        return {
-          item: { id: `item_${createdItems.length}`, title: input.title },
-          workstream: { id: "ws_1" },
-        };
+      transact: async (request: TransactRequest): Promise<TransactReply> => {
+        transactions.push(request);
+        return transactions.length === 1
+          ? {
+              ok: true,
+              result: JSON.stringify(["ws_1"]),
+              extras: { machine: { createdWorkstreamIds: ["ws_1"] } },
+              watchHolds: null,
+            }
+          : { ok: false, status: 400, error: "Workstream not found. Nothing was changed." };
       },
-      deleteWorkstreamItem: async () => ({ itemId: "item_1", workstream: { id: "ws_1" } }),
-      moveWorkstreamItems: async (
-        _sourceWsId: string,
-        input: { destinationWorkstreamId: string; itemIds: ReadonlyArray<string> },
-      ) => ({
-        ok: true,
-        movedItems: input.itemIds.map((id) => ({
-          id,
-          workstreamId: input.destinationWorkstreamId,
+      listThreadWorkstreamLinks: async () => [],
+      getThreadAccess: async (threadId: string) =>
+        threadId === "thr_bob" ? { myRole: "view", ownerUserId: "usr_bob" } : null,
+    };
+    const bobThread = {
+      projection: {
+        thread: { title: "Release Coordinator" },
+        messages: Array.from({ length: 12 }, (_, index) => ({
+          id: `m${index}`,
+          role: "assistant",
+          text: `Step ${index}. ${"Checked the build. ".repeat(160)}`,
+          createdAt: "2026-12-31T09:59:00Z",
         })),
-        clearedDependencyItemIds: [],
-        sourceWorkstream: { id: "ws_1" },
-        destinationWorkstream: { id: input.destinationWorkstreamId },
-      }),
-      reorderWorkstreamTasks: async (wsId: string, input: { taskIds: ReadonlyArray<string> }) => ({
-        ok: true,
-        workstream: { id: wsId },
-        taskIds: input.taskIds,
-        itemOrders: input.taskIds.map((id, sortOrder) => ({ id, sortOrder })),
-        updatedAt: 1,
-      }),
-      linkWorkstreamThread: async (wsId: string) =>
-        wsId === "ws_missing" ? null : { threads: [], workstream: { id: wsId } },
-      listThreadWorkstreamLinks: async () => [
-        { workstreamId: "ws_old_1", title: "Old 1", status: "active" },
-        { workstreamId: "ws_old_2", title: "Old 2", status: "active" },
-      ],
-      unlinkWorkstreamThread: async (wsId: string) => {
-        unlinkedWorkstreams.push(wsId);
-        return { threads: [], workstream: { id: wsId } };
+        updatedAt: "2026-12-31T10:00:00.000Z",
       },
-      suggestTask: async (input: { title: string }) => {
-        suggestedTitles.push(input.title);
-        return {
-          item: { id: "item_sug", title: input.title },
-          workstream: { id: "ws_1" },
-          task: { id: "item_sug" },
-        };
-      },
-      listOrgTasks: async () => ({ tasks: [], pendingSuggestions: [] }),
-      listMembers: async () => [{ userId: "usr_alice", githubLogin: "alice" }],
-      listTeams: async () => [{ teamId: "team_1", slug: "core" }],
-      catchUp: async () => [{ workstreamId: "ws_1", title: "Alpha", summary: "All green" }],
-      mergeWorkstreams: async () => ({ workstream: { id: "ws_target" } }),
-      updateWorkstreamParticipants: async () => ({ id: "ws_1" }),
-      claimWorkstreamTask: async () => ({
-        ok: true,
-        item: { id: "item_1" },
-        workstream: { id: "ws_1" },
-        task: {},
-      }),
-      listWorkstreamEvents: async () => ({ events: [], latestSeq: 0 }),
-      saveCoordinatorCheckpoint: async () => ({ ok: true, checkpoint: { summary: "ok" } }),
+      hasMoreHistory: true,
     };
     const env = makeTestEnv({
+      MACHINE_DO: {
+        getByName: () => ({
+          describe: async () => ({ environmentId: "env_bob", label: "Bob's Mac", online: false }),
+          history: async (owner: string, name: string) =>
+            owner === "usr_bob" && name === "thread:thr_bob"
+              ? new TextEncoder().encode(JSON.stringify(bobThread)).buffer
+              : null,
+        }),
+      } as unknown as AppEnv["MACHINE_DO"],
       USER_PROFILE_DO: {
         getByName: () => ({
           getProfile: async () => ({ login: "alice", displayName: "Alice", avatarUrl: null }),
@@ -1384,9 +1358,7 @@ describe("CloudMachineDO", () => {
             expiresAt: 1_900_000_000_000,
             scope: "repo",
           }),
-          machineList: async () => [
-            { id: `cloud-${"3".repeat(42)}`, linked_at: "2026-01-01T00:00:00Z" },
-          ],
+          machineList: async () => [{ id: "m_bob", linked_at: "2026-01-01T00:00:00Z" }],
         }),
       } as unknown as AppEnv["USER_PROFILE_DO"],
       ORG_DO: {
@@ -1394,6 +1366,7 @@ describe("CloudMachineDO", () => {
       } as unknown as AppEnv["ORG_DO"],
     });
 
+    let mayChange = true;
     const wsExt = createCloudPiWorkstreamExtension({
       env,
       getMachineInfo: () => ({
@@ -1402,106 +1375,32 @@ describe("CloudMachineDO", () => {
         machineId: `cloud-${"3".repeat(42)}`,
       }),
       getActiveThreadId: () => "thr_active",
+      canMutate: () => mayChange,
     });
-    expect(wsExt.sections?.length).toBe(1);
-    const wsToolNames = new Set((wsExt.tools ?? []).map((t) => t.name));
-    for (const required of [
-      "d7_create_workstream",
-      "d7_delete_workstream",
-      "d7_move_workstream_items",
-      "d7_reorder_workstream_tasks",
-      "d7_delete_workstream_item",
-      "d7_unlink_workstream_thread",
-      "d7_suggest_task",
-      "d7_task_action",
-      "d7_list_tasks",
-      "d7_list_members",
-      "d7_catch_up",
-      "d7_merge_workstreams",
-      "d7_update_workstream_participants",
-      "d7_schedule_rollout",
-      "d7_set_workstream_coordinator",
-      "d7_list_workstream_events",
-      "d7_save_coordinator_state",
-      "d7_list_projects",
-      "d7_get_project",
-      "d7_create_project",
-      "d7_update_project",
-    ]) {
-      expect(wsToolNames.has(required)).toBe(true);
-    }
-
+    expect(wsExt.tools.map(({ name }) => name)).toEqual(["d7_transact"]);
     const firstOutputText = (res: {
       readonly output?: ReadonlyArray<{ readonly text?: string }>;
     }) => res.output?.[0]?.text ?? "";
-
-    const suggestTool = wsExt.tools!.find((t) => t.name === "d7_suggest_task")!;
-    const blankSuggestRes = await suggestTool.execute(
-      { workstreamId: "   ", title: "Should fail", prompt: "Do not call OrgDO" },
-      { conversationId: "test", callId: "test" },
-    );
-    expect(blankSuggestRes.isError).toBe(true);
-    expect(firstOutputText(blankSuggestRes as never)).toContain("workstreamId is required");
-    expect(suggestedTitles).toEqual([]);
-
-    const rolloutTool = wsExt.tools!.find((t) => t.name === "d7_schedule_rollout")!;
-    const rolloutRes = await rolloutTool.execute(
-      {
-        workstreamId: "ws_1",
-        stages: [
-          { title: "Stage 10%", prompt: "Roll out 10%" },
-          { title: "Stage 100%", prompt: "Roll out 100%", delayHoursAfterPrevious: 24 },
-        ],
-      },
-      { conversationId: "test", callId: "test" },
-    );
-    expect(rolloutRes.isError).toBeUndefined();
-    expect(createdItems).toEqual(["Stage 10%", "Stage 100%"]);
-
-    const moveTool = wsExt.tools!.find((t) => t.name === "d7_move_workstream_items")!;
-    const moveRes = await moveTool.execute(
-      {
-        sourceWorkstreamId: "ws_1",
-        destinationWorkstreamId: "ws_2",
-        itemIds: ["item_1", "item_2"],
-      },
-      { conversationId: "test", callId: "test" },
-    );
-    expect(moveRes.isError).toBeUndefined();
-    expect(JSON.parse(firstOutputText(moveRes as never))).toMatchObject({
-      movedItems: [
-        { id: "item_1", workstreamId: "ws_2" },
-        { id: "item_2", workstreamId: "ws_2" },
-      ],
+    const code = "async (d7) => (await d7.workstreams.list()).map(({ id }) => id)";
+    const call = { conversationId: "test", callId: "test" };
+    const reply = await wsExt.tools[0]!.execute({ code }, call);
+    expect(reply.isError).toBeUndefined();
+    expect(JSON.parse(firstOutputText(reply as never))).toEqual({
+      result: ["ws_1"],
     });
-
-    const reorderTool = wsExt.tools!.find((t) => t.name === "d7_reorder_workstream_tasks")!;
-    const reorderRes = await reorderTool.execute(
-      {
-        workstreamId: "ws_1",
-        taskIds: ["item_2", "item_1"],
-      },
-      { conversationId: "test", callId: "test" },
-    );
-    expect(reorderRes.isError).toBeUndefined();
-    expect(JSON.parse(firstOutputText(reorderRes as never))).toMatchObject({
-      taskIds: ["item_2", "item_1"],
+    expect(transactions[0]).toMatchObject({
+      work: { code },
+      caller: { userId: "usr_alice", threadId: "thr_active", canWrite: true },
+      local: { threads: [{ threadId: "thr_active", environmentId: "env_cloud_1" }] },
     });
+    expect(transactions[0]?.local.limit).toBeUndefined();
 
-    const linkTool = wsExt.tools!.find((t) => t.name === "d7_link_workstream_thread")!;
-    const missingLinkRes = await linkTool.execute(
-      { workstreamId: "ws_missing", threadIds: ["thr_active"], move: true },
-      { conversationId: "test", callId: "test" },
-    );
-    expect(missingLinkRes.isError).toBe(true);
-    expect(unlinkedWorkstreams).toEqual([]);
-
-    const moveThreadRes = await linkTool.execute(
-      { workstreamId: "ws_2", threadIds: ["thr_active"], move: true },
-      { conversationId: "test", callId: "test" },
-    );
-    expect(moveThreadRes.isError).toBeUndefined();
-    expect(unlinkedWorkstreams).toEqual(["ws_old_1", "ws_old_2"]);
+    mayChange = false;
+    expect(await wsExt.tools[0]!.execute({ code }, call)).toMatchObject({
+      isError: true,
+      output: [{ text: "Error: Workstream not found. Nothing was changed." }],
+    });
+    expect(transactions[1]?.local.limit).toMatchObject({ to: "reads" });
 
     // 2. Cron helper computes exact next UTC minute.
     const nextCron = computeNextCronRunAt("30 9 * * *", Date.UTC(2026, 0, 1, 9, 0, 0));
@@ -1555,6 +1454,43 @@ describe("CloudMachineDO", () => {
     ]) {
       expect(threadToolNames.has(required)).toBe(true);
     }
+
+    // A teammate's shared thread on an offline machine comes from the saved copy, marked as one.
+    const readTool = threadExt.tools!.find((t) => t.name === "t3_thread_read")!;
+    const readPage = async (beforePosition?: number) => {
+      const page = JSON.parse(
+        firstOutputText(
+          (await readTool.execute(
+            {
+              threadId: "thr_bob",
+              environmentId: "env_bob",
+              ...(beforePosition === undefined ? {} : { beforePosition }),
+            },
+            { conversationId: "test", callId: "test" },
+          )) as never,
+        ),
+      ) as { messages: Array<{ id: string }>; earlierPosition?: number };
+      expect(page).toMatchObject({
+        title: "Release Coordinator",
+        savedCopy: { partial: true, asOf: "2026-12-31T10:00:00.000Z" },
+      });
+      return page;
+    };
+    // The newest messages come first, and paging back reaches every older one.
+    let page = await readPage();
+    const read = page.messages.map(({ id }) => id);
+    expect(read.at(-1)).toBe("m11");
+    expect(read.length).toBeLessThan(12);
+    while (page.earlierPosition !== undefined) {
+      page = await readPage(page.earlierPosition);
+      read.unshift(...page.messages.map(({ id }) => id));
+    }
+    expect(read).toEqual(bobThread.projection.messages.map(({ id }) => id));
+    const unsharedRes = await readTool.execute(
+      { threadId: "thr_private", environmentId: "env_bob" },
+      { conversationId: "test", callId: "test" },
+    );
+    expect(unsharedRes.isError).toBe(true);
 
     const schedTool = threadExt.tools!.find((t) => t.name === "schedule_task")!;
     const badCronRes = await schedTool.execute(
@@ -1610,12 +1546,13 @@ describe("CloudMachineDO", () => {
     );
     const nextAfterFailure = await runDueCloudScheduledTasks({
       sql: state.storage.sql as never,
-      runtime: {
-        runPromise: async () => {
-          throw new Error("simulated dispatch failure");
+      rpcCtx: {
+        runtime: {
+          runPromise: async () => {
+            throw new Error("simulated dispatch failure");
+          },
         },
       } as never,
-      rpcCtx: {} as never,
       nowMs: pastTs,
     });
     expect(nextAfterFailure).not.toBeNull();
@@ -2350,19 +2287,20 @@ describe("CloudMachineDO", () => {
         ],
       });
 
-      const execCalls: Array<{
-        cmd: string;
-        args: ReadonlyArray<string>;
-        env?: Record<string, string>;
-      }> = [];
+      const execCalls: Array<{ cmd: string; args: ReadonlyArray<string> }> = [];
+      const cloneTokens: Array<string | null | undefined> = [];
       const writeChunks: Array<string> = [];
       registerCloudMachineVmFactory(async () => ({
         exec: async (cmd, args, opts) => {
-          execCalls.push({ cmd, args, ...(opts?.env ? { env: opts.env } : {}) });
+          execCalls.push({ cmd, args });
           if (cmd === "git") {
+            cloneTokens.push(
+              await opts?.githubToken?.("semistrict/d7"),
+              await opts?.githubToken?.("semistrict/other"),
+            );
             return {
               stdout: "",
-              stderr: "fatal: auth failed for gho_cloud_secret_token",
+              stderr: "fatal: github.com answered 404 for /semistrict/d7.git",
               exitCode: 128,
             };
           }
@@ -2381,15 +2319,17 @@ describe("CloudMachineDO", () => {
         },
       );
       expect(directCloneFail?._tag).toBe("Failure");
-      expect(JSON.stringify(directCloneFail)).not.toContain("gho_cloud_secret_token");
+      expect(JSON.stringify(directCloneFail)).toContain("github.com answered 404");
       const gitCall = execCalls.find((c) => c.cmd === "git");
       expect(gitCall?.args).toEqual([
         "clone",
+        "--depth=1",
+        "--branch=main",
         "--",
         "https://github.com/semistrict/d7.git",
-        "/home/agent/workspace/d7-vm",
+        "/home/agent/workspace/.d7-vm.cloning",
       ]);
-      expect(gitCall?.env?.GIT_CONFIG_KEY_0).toBe("http.https://github.com/.extraheader");
+      expect(cloneTokens).toEqual(["gho_cloud_secret_token", null]);
 
       // Out-of-workspace absolute destination paths are rejected rather than silently remapped.
       const outOfWorkspace = await rpcCall("clone-bad-path", WS_METHODS.projectCloneStart, {
@@ -2411,6 +2351,74 @@ describe("CloudMachineDO", () => {
       expect(writeRes?._tag).toBe("Success");
       expect(writeChunks.length).toBeGreaterThan(1);
       expect(writeChunks.every((chunk) => chunk.length <= 48_000)).toBe(true);
+
+      // A project can be renamed, and removed with the threads its person confirmed.
+      const project = { projectId: "proj-d7-cloud" };
+      const readShell = async () =>
+        JSON.parse(new TextDecoder().decode((await machine.history("usr_alice", "shell"))!)) as {
+          snapshotSequence: number;
+          projects: Array<{ id: string; title: string }>;
+          threads: Array<{ id: string }>;
+        };
+      const renamed = await rpcCall("rename", WS_METHODS.projectsMutate, {
+        ...project,
+        type: "project.update",
+        commandId: "cmd-rename",
+        title: "Dockyard",
+      });
+      expect(renamed?.value).toMatchObject({
+        id: "proj-d7-cloud",
+        title: "Dockyard",
+        repositoryIdentity: { canonicalKey: "github.com/semistrict/d7" },
+      });
+      const createThread = (threadId: string) =>
+        rpcCall(`create-${threadId}`, ORCHESTRATION_V2_WS_METHODS.dispatchCommand, {
+          ...project,
+          type: "thread.create",
+          commandId: `cmd-create-${threadId}`,
+          threadId,
+          title: threadId,
+        });
+      // Its scripts run as commands, so changing them needs more than sending messages does.
+      const ownerAttachment = attachment;
+      attachment = { ...(attachment as object), grantedScopes: ["orchestration:operate"] };
+      const changed = (id: string, changes: object) =>
+        rpcCall(id, WS_METHODS.projectsMutate, {
+          ...project,
+          type: "project.update",
+          commandId: `cmd-${id}`,
+          ...changes,
+        });
+      expect((await changed("title", { title: "Dockyard" }))?._tag).toBe("Success");
+      expect(JSON.stringify(await changed("scripts", { scripts: [] }))).toContain(
+        "Insufficient scope",
+      );
+      attachment = ownerAttachment;
+      await createThread("thread-seen");
+      const { snapshotSequence } = await readShell();
+      await createThread("thread-new");
+      const removal = { ...project, type: "project.delete", force: true, snapshotSequence };
+      const unseen = await rpcCall("remove-1", WS_METHODS.projectsMutate, {
+        ...removal,
+        commandId: "cmd-remove-1",
+        expectedThreadIds: ["thread-seen"],
+      });
+      expect(JSON.stringify(unseen)).toContain("has new threads since removal was confirmed");
+      expect((await readShell()).threads).toHaveLength(2);
+
+      const removed = await rpcCall("remove-2", WS_METHODS.projectsMutate, {
+        ...removal,
+        commandId: "cmd-remove-2",
+        expectedThreadIds: ["thread-seen", "thread-new"],
+      });
+      expect(removed?.value).toMatchObject({ id: "proj-d7-cloud", deletedAt: expect.any(String) });
+      const shell = await readShell();
+      expect(shell.threads).toEqual([]);
+      expect(shell.projects.map((p) => p.id)).not.toContain("proj-d7-cloud");
+      const refsAfterRemoval = await rpcCall("refs2", WS_METHODS.vcsListRefs, {
+        cwd: "/home/agent/workspace/d7",
+      });
+      expect(refsAfterRemoval?.value).toMatchObject({ isRepo: false });
     } finally {
       registerCloudMachineVmFactory(null);
       fetchMock.mockRestore();
@@ -2688,7 +2696,7 @@ describe("CloudMachineDO", () => {
     registerCloudMachineVmFactory(null);
     const ctx = createDurableObjectState();
     const writtenFiles = new Map<string, string>();
-    const materializedCalls: Array<{ owner: string; repo: string; destinationPath: string }> = [];
+    const gitTokens: Array<string | null | undefined> = [];
     let destroyedCount = 0;
 
     const turns: PiTurn[] = [];
@@ -2702,8 +2710,14 @@ describe("CloudMachineDO", () => {
         }
         return { stdout: "Linux Pi reply", stderr: "", exitCode: 0, signal: null };
       },
-      async exec(cmd: string, args: ReadonlyArray<string> = []) {
+      async exec(cmd: string, args: ReadonlyArray<string> = [], opts?: LinuxVmDoExecOptions) {
         if (cmd === "/bin/bash" && args[1] === "pwd") shellCalls.push(args[1]);
+        if (cmd === "git" || args[1] === "git fetch") {
+          gitTokens.push(
+            await opts?.githubToken?.("Semistrict/d7"),
+            await opts?.githubToken?.("semistrict/other"),
+          );
+        }
         return {
           stdout: `linux-vm-do:${cmd} ${args.join(" ")}`,
           stderr: "",
@@ -2725,27 +2739,13 @@ describe("CloudMachineDO", () => {
           truncated: false,
         };
       },
-      async materializeGitHubRepo(input: { owner: string; repo: string; destinationPath: string }) {
-        materializedCalls.push({
-          owner: input.owner,
-          repo: input.repo,
-          destinationPath: input.destinationPath,
-        });
-        return {
-          status: "skipped_too_large" as const,
-          fileCount: 0,
-          byteCount: 0,
-          skippedFiles: 0,
-          detail: "Large repository browsable via GitHub tools.",
-        };
-      },
       async flush() {},
       async status() {
         return {
           booted: true,
           cellId: "0000000000001/0000000000001",
           cladefsBacked: true,
-          diskSizeBytes: 128 * 1024 * 1024,
+          diskSizeBytes: 32 * 1024 ** 3,
           memoryMiB: 48,
         };
       },
@@ -2879,7 +2879,7 @@ describe("CloudMachineDO", () => {
       expect(shellCalls).toEqual(["pwd"]);
       expect(turns.map((t) => t.prompt)).toEqual(["first", "second"]);
       expect(turns[0]?.tools.map((t) => t.name)).toEqual(
-        expect.arrayContaining(["bash", "d7_list_tasks", "t3_thread_read", "preview_open"]),
+        expect.arrayContaining(["bash", "d7_transact", "t3_thread_read", "preview_open"]),
       );
       expect(JSON.parse(turns[1]!.history)).toMatchObject([
         { role: "user", content: "first" },
@@ -2909,16 +2909,40 @@ describe("CloudMachineDO", () => {
         readOnly: false,
       });
 
-      // Cloning uses LINUX_VM_DO.materializeGitHubRepo and handles skipped_too_large gracefully.
-      const cloneRes = await rpcCall("c1", WS_METHODS.sourceControlCloneRepository, {
-        provider: "github",
-        repository: "semistrict/d7",
-        destinationPath: "/home/agent/workspace/d7",
+      // git in the guest gets the owner's token for the repository it clones, and then for projects only.
+      const projectId = "proj-cloned";
+      const cloneRes = await rpcCall("c1", WS_METHODS.projectCloneStart, {
+        projectId,
+        title: "d7",
+        createdAt: "2026-12-29T00:00:00.000Z",
+        remoteUrl: "https://github.com/semistrict/d7.git",
+        destinationPath: "/home/agent/workspace/cloned",
       });
       expect(cloneRes?._tag).toBe("Success");
-      expect(materializedCalls).toEqual([
-        { owner: "semistrict", repo: "d7", destinationPath: "/home/agent/workspace/d7" },
-      ]);
+      await ctx.background();
+      expect(gitTokens).toEqual(["gho_vm_token", null]);
+      const fetchInGuest = async () =>
+        machineDo.fetch(
+          new Request(execUrl, {
+            method: "POST",
+            headers: {
+              Authorization: `DPoP ${accessToken}`,
+              DPoP: await key.sign({ method: "POST", url: execUrl, accessToken }),
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({ cmd: "/bin/bash", args: ["-c", "git fetch"] }),
+          }),
+        );
+      await fetchInGuest();
+      expect(gitTokens).toEqual(["gho_vm_token", null, "gho_vm_token", null]);
+      const deleted = await rpcCall("delete", dispatch, {
+        type: "project.delete",
+        commandId: "delete",
+        projectId,
+      });
+      expect(deleted?._tag).toBe("Success");
+      await fetchInGuest();
+      expect(gitTokens.slice(4)).toEqual([null, null]);
 
       // Prefixed GitHub workspace tools coexist cleanly with Linux tools.
       const ghExt = createCloudPiGithubWorkspaceExtension({
@@ -2941,5 +2965,135 @@ describe("CloudMachineDO", () => {
     } finally {
       fetchMock.mockRestore();
     }
+  });
+
+  it("tells workstreams when a cloud thread has an open question, and reads each thread once for all of them", async () => {
+    registerCloudMachineVmFactory(null);
+    const ctx = createDurableObjectState();
+    const links: Array<{ threadId: string; environmentId: string }> = [];
+    const statuses: string[] = [];
+    const told: Array<{ orgId: string; facts: WorkstreamThreadFacts }> = [];
+    let questionId = "";
+    const vm = {
+      async runPi(_cwd: string, turn: PiTurn) {
+        if (turn.prompt !== "Start the server") return { ...exit, stdout: "It runs." };
+        const asked = await turn.execute("ask", "ask_user_question", {
+          questions: [
+            {
+              header: "Port",
+              question: "Which port?",
+              options: [
+                { label: "4000", description: "The usual one" },
+                { label: "5000", description: "The free one" },
+              ],
+            },
+          ],
+        });
+        questionId = /"questionId":\s*"([^"]+)"/.exec(
+          JSON.stringify(asked).replaceAll("\\", ""),
+        )![1]!;
+        await turn.execute("keep", "keep_question_open", { questionId });
+        return { ...exit, stdout: "Tell me the port." };
+      },
+      async flush() {},
+      async destroy() {},
+    };
+    const exit = { stderr: "", exitCode: 0, signal: null };
+    const env = makeTestEnv({
+      AI: { run: vi.fn() } as unknown as Ai,
+      LINUX_VM_DO: {
+        idFromName: (name: string) => ({ toString: () => name }) as DurableObjectId,
+        get: () => vm,
+      } as unknown as NonNullable<AppEnv["LINUX_VM_DO"]>,
+      USER_PROFILE_DO: {
+        getByName: () => ({
+          getFreshForgeToken: async () => null,
+          getProfile: async () => ({ login: "alice" }),
+          listCachedOrgs: async () => [{ orgId: "org_1" }, { orgId: "org_2" }],
+        }),
+      } as unknown as AppEnv["USER_PROFILE_DO"],
+      ORG_DO: {
+        getByName: (orgId: string) => ({
+          workstreamThreadsOf: async () => links,
+          recordWorkstreamThread: async (_owner: string, _id: string, news: { status: string }) => {
+            if (orgId === "org_1") statuses.push(news.status);
+          },
+          recordWorkstreamThreadFacts: async (
+            _owner: string,
+            [entry]: ReadonlyArray<{ facts: WorkstreamThreadFacts }>,
+          ) => {
+            told.push({ orgId, facts: entry!.facts });
+          },
+        }),
+      } as unknown as AppEnv["ORG_DO"],
+    });
+    const machine = new CloudMachineDO(ctx, env);
+    machine.enroll("usr_alice", "Dockyard Cloud", "env_cloud", `cloud-${"7".repeat(42)}`);
+    const sent: string[] = [];
+    const socket = {
+      send: (raw: string) => sent.push(raw),
+      close() {},
+      serializeAttachment() {},
+      deserializeAttachment: () => ({}),
+    } as unknown as WebSocket;
+    const call = async (tag: string, payload: Record<string, unknown>) => {
+      const id = `request-${sent.length}`;
+      await machine.webSocketMessage(socket, JSON.stringify({ _tag: "Request", id, tag, payload }));
+      const reply = sent
+        .map((raw) => JSON.parse(raw) as { requestId?: string; exit?: { value?: unknown } })
+        .find(({ requestId, exit: result }) => requestId === id && result);
+      await ctx.background();
+      return reply?.exit?.value as { threadId: string };
+    };
+    const dispatch = (command: Record<string, unknown>) =>
+      call(ORCHESTRATION_V2_WS_METHODS.dispatchCommand, { commandId: command.type, ...command });
+
+    await dispatch({
+      type: "project.create",
+      projectId: "proj",
+      title: "Cloud",
+      workspaceRoot: "/home/agent/workspace/d7",
+    });
+    const { threadId } = await call(ORCHESTRATION_V2_WS_METHODS.launchThread, {
+      commandId: "launch",
+      projectId: "proj",
+      title: "Server",
+    });
+
+    links.push({ threadId, environmentId: "env_cloud" });
+    await machine.workstreamsChanged("usr_alice");
+    await machine.workstreamsChanged("usr_alice");
+    await ctx.background();
+    expect(statuses).toEqual(["idle", "idle"]);
+    expect(told.map(({ orgId }) => orgId)).toEqual(["org_1", "org_2"]);
+    expect(told[0]!.facts).toBe(told[1]!.facts);
+
+    await dispatch({ type: "message.dispatch", threadId, text: "Start the server" });
+    expect(statuses.at(-1)).toBe("needs-user");
+    expect(told.at(-1)!.facts).toMatchObject({
+      state: "question",
+      request: { text: "Which port?", options: ["4000", "5000"] },
+      asked: { text: "Start the server" },
+      lastMessage: { text: "Tell me the port." },
+    });
+
+    // The thread rests with its question open, also for whoever asks again.
+    await machine.workstreamsChanged("usr_alice");
+    expect(statuses.at(-1)).toBe("needs-user");
+
+    statuses.length = 0;
+    await dispatch({
+      type: "runtime-request.respond",
+      threadId,
+      requestId: questionId,
+      answers: { Port: "4000" },
+    });
+    expect(statuses[0]).toBe("working");
+    expect(statuses.at(-1)).toBe("idle");
+    expect(told.at(-1)!.facts).toMatchObject({
+      state: "idle",
+      request: null,
+      lastMessage: { text: "It runs." },
+    });
   });
 });

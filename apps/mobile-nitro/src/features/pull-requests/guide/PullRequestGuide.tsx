@@ -91,27 +91,40 @@ export function GuideNoticeCard(props: {
   );
 }
 
-/** The top of apps/mobile's GuideOutline: stop and file counts, then the first stop's summary. */
+/** The top of apps/mobile's GuideOutline: stop and file counts, attribution, then the first stop's summary. */
 export function GuideOutlineHeader(props: {
   readonly stopCount: number;
   readonly fileCount: number;
   readonly summary: string;
+  readonly createdBy?: string | null | undefined;
+  readonly agentLabel?: string | undefined;
 }) {
   const m = useMessages();
   const theme = useTheme();
   return (
-    <View layout={{ paddingLeft: 16, paddingRight: 16, paddingBottom: 20, gap: 20 }}>
-      <View layout={{ flexDirection: "row", alignItems: "flex-end", gap: 8 }}>
-        <Text fontSize={16} fontWeight="semibold" color={theme.foreground}>
-          {m(
-            msg`${plural({ count: props.stopCount }, { one: part`${{ count: props.stopCount }} stop`, other: part`${{ count: props.stopCount }} stops` })}`,
-          )}
-        </Text>
-        <Text fontSize={14} color={theme.muted}>
-          {m(
-            msg`${plural({ count: props.fileCount }, { one: part`through ${{ count: props.fileCount }} file`, other: part`through ${{ count: props.fileCount }} files` })}`,
-          )}
-        </Text>
+    <View layout={{ paddingLeft: 16, paddingRight: 16, paddingBottom: 20, gap: 16 }}>
+      <View layout={{ gap: 6 }}>
+        <View layout={{ flexDirection: "row", alignItems: "flex-end", gap: 8 }}>
+          <Text fontSize={16} fontWeight="semibold" color={theme.foreground}>
+            {m(
+              msg`${plural({ count: props.stopCount }, { one: part`${{ count: props.stopCount }} stop`, other: part`${{ count: props.stopCount }} stops` })}`,
+            )}
+          </Text>
+          <Text fontSize={14} color={theme.muted}>
+            {m(
+              msg`${plural({ count: props.fileCount }, { one: part`through ${{ count: props.fileCount }} file`, other: part`through ${{ count: props.fileCount }} files` })}`,
+            )}
+          </Text>
+        </View>
+        {props.agentLabel ? (
+          <Text fontSize={12} color={theme.muted} numberOfLines={0}>
+            {props.createdBy
+              ? m(
+                  msg`Written by ${{ author: props.createdBy }} with ${{ agent: props.agentLabel }}`,
+                )
+              : m(msg`Written with ${{ agent: props.agentLabel }}`)}
+          </Text>
+        ) : null}
       </View>
       {props.summary === "" ? null : <ForgeMarkdown text={props.summary} />}
     </View>

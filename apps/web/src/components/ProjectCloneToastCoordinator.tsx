@@ -191,7 +191,7 @@ function EnvironmentCloneToasts({ environmentId }: { environmentId: EnvironmentI
               openProject(clone.projectId);
             },
           },
-          data: { hideCopyButton: true },
+          data: { literalDescription: true, hideCopyButton: true },
         });
         showToast(options);
         continue;
@@ -217,6 +217,7 @@ function EnvironmentCloneToasts({ environmentId }: { environmentId: EnvironmentI
           },
         },
         data: {
+          literalDescription: true,
           ...(cancelled ? { hideCopyButton: true } : {}),
           secondaryActionProps: {
             children: m(msg("Remove project")),

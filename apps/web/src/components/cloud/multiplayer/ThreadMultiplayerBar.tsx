@@ -1,3 +1,5 @@
+import { formatWorkstreamMarkdownLink } from "@t3tools/client-runtime/dockyard-references";
+import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentThreadStructure } from "@t3tools/client-runtime/state/shell";
@@ -235,6 +237,7 @@ export function ThreadAccessSharePopover({
         type: "error",
         title: gt`Could not update thread access`,
         description: result.error,
+        data: { about: formatThreadLink({ environmentId, threadId }, threadTitle ?? undefined) },
       });
       return;
     }
@@ -254,6 +257,7 @@ export function ThreadAccessSharePopover({
         type: "error",
         title: gt`Could not leave thread`,
         description: result.error,
+        data: { about: formatThreadLink({ environmentId, threadId }, threadTitle ?? undefined) },
       });
       return;
     }
@@ -262,6 +266,7 @@ export function ThreadAccessSharePopover({
     toastManager.add({
       type: "info",
       title: gt`Left thread`,
+      data: { about: formatThreadLink({ environmentId, threadId }, threadTitle ?? undefined) },
     });
   };
 
@@ -708,6 +713,7 @@ function ThreadMultiplayerBarConnected({
         type: "error",
         title: gt`Could not leave thread`,
         description: result.error,
+        data: { about: formatThreadLink({ environmentId, threadId }, threadTitle ?? undefined) },
       });
       return;
     }
@@ -715,6 +721,7 @@ function ThreadMultiplayerBarConnected({
     toastManager.add({
       type: "info",
       title: gt`Left thread`,
+      data: { about: formatThreadLink({ environmentId, threadId }, threadTitle ?? undefined) },
     });
   };
 
@@ -735,13 +742,19 @@ function ThreadMultiplayerBarConnected({
           type: "error",
           title: gt`Could not unlink thread from workstream`,
           description: result.error,
+          data: {
+            about: formatWorkstreamMarkdownLink({
+              workstreamId: workstream.id,
+              title: workstream.title,
+            }),
+          },
         });
         return;
       }
       applyWorkstreamThreadsUpdated(workstream.id, result.data.threads, result.data.workstream);
       toastManager.add({
         type: "info",
-        title: gt`Unlinked from ${{ workstream: workstream.title }}`,
+        title: gt`Unlinked from ${{ workstream: formatWorkstreamMarkdownLink({ workstreamId: workstream.id, title: workstream.title }) }}`,
       });
       return;
     }
@@ -758,6 +771,12 @@ function ThreadMultiplayerBarConnected({
         type: "error",
         title: gt`Could not link thread to workstream`,
         description: result.error,
+        data: {
+          about: formatWorkstreamMarkdownLink({
+            workstreamId: workstream.id,
+            title: workstream.title,
+          }),
+        },
       });
       return;
     }
@@ -768,7 +787,7 @@ function ThreadMultiplayerBarConnected({
     setLinkWorkstreamOpen(false);
     toastManager.add({
       type: "success",
-      title: gt`Linked to ${{ workstream: workstream.title }}`,
+      title: gt`Linked to ${{ workstream: formatWorkstreamMarkdownLink({ workstreamId: workstream.id, title: workstream.title }) }}`,
     });
   };
 

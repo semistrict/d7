@@ -38,7 +38,6 @@ import * as HandoffGit from "../src/peer/handoff/HandoffGit.ts";
 import * as HandoffImport from "../src/peer/handoff/HandoffImport.ts";
 import * as ThreadHandoff from "../src/peer/handoff/ThreadHandoff.ts";
 import * as PeerForwarding from "../src/peer/PeerForwarding.ts";
-import * as PeerLinkRequests from "../src/peer/PeerLinkRequests.ts";
 import * as PeerLinks from "../src/peer/PeerLinks.ts";
 import * as PeerMcpClient from "../src/peer/PeerMcpClient.ts";
 import * as LaunchNotices from "../src/mcp/LaunchNotices.ts";
@@ -129,7 +128,6 @@ const layerVcsDerived = Layer.mergeAll(
   Layer.fresh(HandoffGit.layer),
   SecretRequests.layer,
   Layer.fresh(PeerForwarding.layer),
-  Layer.fresh(PeerLinkRequests.layer),
 ).pipe(Layer.provideMerge(layerSourceControlDrivers));
 
 const layerProjectAndGit = Layer.mergeAll(

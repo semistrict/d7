@@ -22,13 +22,17 @@ import {
   type ProjectCloneSnapshot,
   type ProjectCloneStartResult,
 } from "@t3tools/contracts/projectClone";
+import { Project, ProjectMutation } from "@t3tools/contracts/project";
 import {
+  isListedThreadLineage,
   ORCHESTRATION_V2_WS_METHODS,
   OrchestrationV2AppThread,
   OrchestrationV2ArchivedShellSnapshot,
   OrchestrationV2DomainEvent,
   OrchestrationV2OlderSettledThreadsPage,
   OrchestrationV2ShellStreamItem,
+  type OrchestrationV2Run,
+  type OrchestrationV2ThreadProjection,
   OrchestrationV2ThreadProjectionJson,
   OrchestrationV2ThreadStreamItem,
   type OrchestrationV2UserInputQuestion,
@@ -79,6 +83,8 @@ const encodeSourceControlDiscovery = Schema.encodeSync(
   Schema.toCodecJson(SourceControlDiscoveryResult),
 );
 const encodeProjectCloneList = Schema.encodeSync(Schema.toCodecJson(ProjectCloneListEvent));
+const decodeProjectMutation = Schema.decodeUnknownSync(Schema.toCodecJson(ProjectMutation));
+const encodeProject = Schema.encodeSync(Schema.toCodecJson(Project));
 
 const DEFAULT_PROVIDER_INSTANCE = ProviderInstanceId.make("pi");
 const DEFAULT_PROVIDER_DRIVER = ProviderDriverKind.make("pi");
@@ -96,8 +102,6 @@ export interface DoWsRpcThreadLifecycleEvent {
   readonly threadId: ThreadId;
   readonly status: "working" | "idle" | "failed" | "settled" | "archived" | "deleted";
   readonly deliveryId?: string | null;
-  readonly title?: string;
-  readonly branch?: string | null;
   readonly finishedAt?: number | null;
 }
 
@@ -229,6 +233,7 @@ export interface DoWsRpcContext {
     projectId: string,
     workspaceRoot: string,
   ) => RepositoryIdentity | null;
+  readonly onProjectDeleted?: (projectId: ProjectId) => void;
   readonly getVcsStatus?: (cwd: string) => Promise<{
     readonly isRepo: boolean;
     readonly refName: string | null;
@@ -292,6 +297,8 @@ export interface DoWsRpcContext {
   readonly onTurnFinalized?: (runId: RunId, status: "completed" | "failed" | "interrupted") => void;
   readonly ensureRecoveryAlarm?: () => Promise<void>;
   readonly onThreadLifecycle?: (event: DoWsRpcThreadLifecycleEvent) => void;
+  /** A question was posted or answered, which no run's lifecycle tells. */
+  readonly onUserInputRequestChanged?: (threadId: ThreadId) => void;
   readonly onThreadProjectionUpdated?: (
     threadId: ThreadId,
     snapshot: { readonly snapshotSequence: number; readonly projection: unknown },
@@ -577,6 +584,7 @@ export function makeCloudDoEnvironmentDescriptor(
       connectionProbe: true,
       accessTokenRenewal: true,
       worktreeLaunchWithoutBaseRef: true,
+      cloudManaged: true,
     },
   };
 }
@@ -1436,6 +1444,7 @@ export async function emitCloudUserInputQuestion(
   );
   await broadcastThreadUpdate(ctx, input.threadId);
   await broadcastShellUpdate(ctx);
+  ctx.onUserInputRequestChanged?.(input.threadId);
 }
 
 /** Resolves or marks inactive a pending Orchestration V2 `user_input` request on a cloud thread. */
@@ -1578,7 +1587,90 @@ export async function dispatchCloudDoCommand(
   return handleDispatchCommand(ctx, cmd);
 }
 
-async function ensureCloudScratchProject(ctx: DoWsRpcContext): Promise<ProjectId> {
+function readCloudProject(
+  ctx: DoWsRpcContext,
+  projectId: ProjectId,
+): Promise<ProjectStore.ProjectRow | null> {
+  return ctx.runtime.runPromise(
+    Effect.gen(function* () {
+      const store = yield* ProjectStore.ProjectStoreV2;
+      return Option.getOrNull(yield* store.get(projectId, { includeDeleted: true }));
+    }),
+  );
+}
+
+type CloudProjectDeletion = Extract<ProjectMutation, { readonly type: "project.delete" }>;
+
+/** The project's threads, or an error if the person who confirmed the removal had not seen them all. */
+function readThreadsToDelete(
+  ctx: DoWsRpcContext,
+  { projectId, force, expectedThreadIds, snapshotSequence }: CloudProjectDeletion,
+): Promise<ReadonlyArray<ThreadId>> {
+  return ctx.runtime.runPromise(
+    Effect.gen(function* () {
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const eventStore = yield* EventStore.EventStoreV2;
+      const shell = yield* projections.getShellSnapshot({ projectId });
+      const threads = [...shell.threads, ...shell.archivedThreads];
+      if (threads.length > 0 && force !== true) {
+        throw new Error("The project still has threads. Delete them first.");
+      }
+      if (expectedThreadIds !== undefined && snapshotSequence !== undefined) {
+        const expected = new Set(expectedThreadIds);
+        for (const thread of shell.threads) {
+          if (expected.has(thread.id) || !isListedThreadLineage(thread.lineage)) continue;
+          if ((yield* eventStore.latestSequence({ threadId: thread.id })) > snapshotSequence) {
+            throw new Error(
+              "The project has new threads since removal was confirmed. Review them and try again.",
+            );
+          }
+        }
+      }
+      return threads.map((thread) => thread.id);
+    }),
+  );
+}
+
+async function mutateCloudProject(
+  ctx: DoWsRpcContext,
+  mutation: ProjectMutation,
+): Promise<Project> {
+  const { commandId, projectId } = mutation;
+  if (mutation.type === "project.create") {
+    throw new Error("Dockyard Cloud adds projects by cloning a GitHub repository.");
+  }
+  if (mutation.type === "project.update") {
+    const { workspaceRoot, trackedFolders, trackFolders, untrackFolders, ...changes } = mutation;
+    if ([workspaceRoot, trackedFolders, trackFolders, untrackFolders].some(Boolean)) {
+      throw new Error("Dockyard Cloud cannot change the folders of a project.");
+    }
+    await handleDispatchCommand(ctx, { ...changes, type: "project.meta.update" });
+  } else {
+    if ((await readCloudProject(ctx, projectId))?.deletedAt === null) {
+      // Threads go first, so a removal that stops halfway can be repeated.
+      for (const threadId of await readThreadsToDelete(ctx, mutation)) {
+        await handleDispatchCommand(ctx, {
+          type: "thread.delete",
+          commandId: `${commandId}:delete-thread:${threadId}`,
+          threadId,
+        });
+      }
+    }
+    await handleDispatchCommand(ctx, { type: "project.delete", commandId, projectId });
+    ctx.onProjectDeleted?.(projectId);
+  }
+  const row = await readCloudProject(ctx, projectId);
+  if (row === null) throw new Error("The project was not found.");
+  const { projectId: id, hasCustomTitle: _, ...project } = row;
+  return {
+    ...project,
+    id,
+    repositoryIdentity: ctx.getProjectRepositoryIdentity?.(id, row.workspaceRoot) ?? null,
+  };
+}
+
+/** The project for threads that name none. It can be removed, and its id is then not used again. */
+export async function ensureCloudWorkspaceProject(ctx: DoWsRpcContext): Promise<ProjectId> {
   const existing = await ctx.runtime.runPromise(
     Effect.gen(function* () {
       const store = yield* ProjectStore.ProjectStoreV2;
@@ -1589,15 +1681,129 @@ async function ensureCloudScratchProject(ctx: DoWsRpcContext): Promise<ProjectId
     }),
   );
   if (existing) return existing;
-  const projectId = ProjectId.make("proj-cloud-workspace");
+  const projectId = ProjectId.make(`proj-${shortRandomId()}`);
   await handleDispatchCommand(ctx, {
     type: "project.create",
-    commandId: `cmd-scratch-${shortRandomId()}`,
+    commandId: `cmd-${projectId}`,
     projectId,
     title: "Cloud Workspace",
     workspaceRoot: "/home/agent/workspace",
   });
   return projectId;
+}
+
+const isUnfinishedRun = (run: OrchestrationV2Run): boolean =>
+  run.status === "running" || run.status === "queued";
+
+/** What ends a run, and the answer it was writing, when someone stops it. */
+function interruptRunEvents(
+  proj: OrchestrationV2ThreadProjection,
+  run: OrchestrationV2Run,
+  now: DateTime.Utc,
+): ReadonlyArray<OrchestrationV2DomainEvent> {
+  const about = {
+    threadId: proj.thread.id,
+    providerInstanceId: run.providerInstanceId,
+    occurredAt: now,
+  };
+  const events: Array<OrchestrationV2DomainEvent> = [];
+  const message = proj.messages.find(
+    (m) => m.runId === run.id && m.role === "assistant" && m.streaming,
+  );
+  if (message) {
+    events.push({
+      ...about,
+      id: EventId.make(`evt-int-msg-${shortRandomId()}`),
+      type: "message.updated",
+      payload: { ...message, streaming: false, updatedAt: now },
+    });
+  }
+  const item = proj.turnItems.find(
+    (i) => i.runId === run.id && i.type === "assistant_message" && i.streaming,
+  );
+  if (item?.type === "assistant_message") {
+    events.push({
+      ...about,
+      id: EventId.make(`evt-int-item-${shortRandomId()}`),
+      type: "turn-item.updated",
+      runId: run.id,
+      payload: { ...item, status: "cancelled", streaming: false, completedAt: now, updatedAt: now },
+    });
+  }
+  events.push({
+    ...about,
+    id: EventId.make(`evt-int-${shortRandomId()}`),
+    type: "run.updated",
+    runId: run.id,
+    payload: { ...run, status: "interrupted", completedAt: now },
+  });
+  return events;
+}
+
+/** Deletes a thread together with its unfinished runs, so that nothing goes on in it, or reports about it, later. */
+async function deleteCloudThread(
+  ctx: DoWsRpcContext,
+  input: {
+    readonly threadId: ThreadId;
+    readonly commandId: CommandId;
+    readonly onlyIfUnused: boolean;
+    readonly now: DateTime.Utc;
+  },
+): Promise<{ readonly sequence: number }> {
+  const { threadId, commandId, onlyIfUnused, now } = input;
+  const readRuns = Effect.gen(function* () {
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    return (yield* projections.getThreadProjection(threadId))?.runs ?? [];
+  });
+  if (!onlyIfUnused) {
+    // The last one first: the end of a run starts the one that waits behind it.
+    for (const run of (await ctx.runtime.runPromise(readRuns)).filter(isUnfinishedRun).reverse()) {
+      await ctx.abortRun?.(threadId, run.id);
+    }
+  }
+  const { sequence, changed } = await ctx.runtime.runPromise(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const sink = yield* EventSink.EventSinkV2;
+      const eventStore = yield* EventStore.EventStoreV2;
+      return yield* sql.withTransaction(
+        Effect.gen(function* () {
+          const proj = yield* projections.getThreadProjection(threadId);
+          if (!proj || (onlyIfUnused && (proj.runs.length > 0 || proj.messages.length > 0))) {
+            return { sequence: yield* eventStore.latestSequence(), changed: false };
+          }
+          const unfinished = proj.runs.filter(isUnfinishedRun);
+          const { receipt, committed } = yield* sink.commitCommand({
+            commandId,
+            threadId,
+            commandType: "thread.delete",
+            acceptedAt: now,
+            events: [
+              ...unfinished.flatMap((run) => interruptRunEvents(proj, run, now)),
+              {
+                id: EventId.make(`evt-mut-${shortRandomId()}`),
+                type: "thread.deleted",
+                threadId,
+                providerInstanceId: proj.thread.providerInstanceId,
+                occurredAt: now,
+                payload: { ...proj.thread, updatedAt: now, deletedAt: now },
+              },
+            ],
+            effects: [],
+          });
+          for (const run of unfinished) ctx.onTurnFinalized?.(run.id, "interrupted");
+          return { sequence: receipt.resultSequence, changed: committed };
+        }),
+      );
+    }),
+  );
+  if (changed) {
+    await broadcastThreadUpdate(ctx, threadId);
+    await broadcastShellUpdate(ctx);
+    ctx.onThreadLifecycle?.({ threadId, status: "deleted" });
+  }
+  return { sequence };
 }
 
 async function handleDispatchCommand(
@@ -1721,6 +1927,11 @@ async function handleDispatchCommand(
     };
     const { receipt, committed } = await ctx.runtime.runPromise(
       Effect.gen(function* () {
+        const store = yield* ProjectStore.ProjectStoreV2;
+        const project = Option.getOrNull(yield* store.get(projectId, { includeDeleted: true }));
+        if (project && project.deletedAt !== null) {
+          throw new Error(`The project "${project.title}" was removed.`);
+        }
         const sink = yield* EventSink.EventSinkV2;
         return yield* sink.commitCommand({
           commandId,
@@ -1776,6 +1987,9 @@ async function handleDispatchCommand(
         const sink = yield* EventSink.EventSinkV2;
         const proj = yield* projections.getThreadProjection(threadId);
         const existingThread = proj?.thread;
+        if (existingThread && existingThread.deletedAt !== null) {
+          throw new Error(`The thread "${existingThread.title}" was deleted.`);
+        }
         const rawSel = cmd.modelSelection as
           | {
               instanceId?: string;
@@ -1984,6 +2198,15 @@ async function handleDispatchCommand(
     return { sequence: seq };
   }
 
+  if (type === "thread.delete" && typeof cmd.threadId === "string") {
+    return deleteCloudThread(ctx, {
+      threadId: ThreadId.make(cmd.threadId),
+      commandId,
+      onlyIfUnused: cmd.onlyIfUnused === true,
+      now,
+    });
+  }
+
   if (type === "run.interrupt" && typeof cmd.threadId === "string") {
     const threadId = ThreadId.make(cmd.threadId);
     const requestedRunId = typeof cmd.runId === "string" ? RunId.make(cmd.runId) : undefined;
@@ -1994,8 +2217,8 @@ async function handleDispatchCommand(
         if (!proj) return null;
         const match = requestedRunId
           ? proj.runs.find((r) => r.id === requestedRunId)
-          : [...proj.runs].reverse().find((r) => r.status === "running" || r.status === "queued");
-        return match && (match.status === "running" || match.status === "queued") ? match : null;
+          : [...proj.runs].reverse().find(isUnfinishedRun);
+        return match && isUnfinishedRun(match) ? match : null;
       }),
     );
     if (activeRun && ctx.abortRun) {
@@ -2017,72 +2240,15 @@ async function handleDispatchCommand(
             const runToInterrupt = activeRun
               ? proj.runs.find((r) => r.id === activeRun.id)
               : undefined;
-            if (
-              !runToInterrupt ||
-              (runToInterrupt.status !== "running" && runToInterrupt.status !== "queued")
-            ) {
+            if (!runToInterrupt || !isUnfinishedRun(runToInterrupt)) {
               return yield* eventStore.latestSequence();
             }
-            const events: Array<OrchestrationV2DomainEvent> = [];
-            const streamingMsg = proj.messages.find(
-              (m) => m.runId === runToInterrupt.id && m.role === "assistant" && m.streaming,
-            );
-            if (streamingMsg) {
-              events.push({
-                id: EventId.make(`evt-int-msg-${shortRandomId()}`),
-                type: "message.updated",
-                threadId,
-                providerInstanceId: runToInterrupt.providerInstanceId,
-                occurredAt: now,
-                payload: {
-                  ...streamingMsg,
-                  streaming: false,
-                  updatedAt: now,
-                },
-              });
-            }
-            const streamingItem = proj.turnItems.find(
-              (item) =>
-                item.runId === runToInterrupt.id &&
-                item.type === "assistant_message" &&
-                item.streaming,
-            );
-            if (streamingItem && streamingItem.type === "assistant_message") {
-              events.push({
-                id: EventId.make(`evt-int-item-${shortRandomId()}`),
-                type: "turn-item.updated",
-                threadId,
-                runId: runToInterrupt.id,
-                providerInstanceId: runToInterrupt.providerInstanceId,
-                occurredAt: now,
-                payload: {
-                  ...streamingItem,
-                  status: "cancelled",
-                  streaming: false,
-                  completedAt: now,
-                  updatedAt: now,
-                },
-              });
-            }
-            events.push({
-              id: EventId.make(`evt-int-${shortRandomId()}`),
-              type: "run.updated",
-              threadId,
-              runId: runToInterrupt.id,
-              providerInstanceId: runToInterrupt.providerInstanceId,
-              occurredAt: now,
-              payload: {
-                ...runToInterrupt,
-                status: "interrupted",
-                completedAt: now,
-              },
-            });
             const { receipt } = yield* sink.commitCommand({
               commandId,
               threadId,
               commandType: type,
               acceptedAt: now,
-              events,
+              events: interruptRunEvents(proj, runToInterrupt, now),
               effects: [],
             });
             ctx.onTurnFinalized?.(runToInterrupt.id, "interrupted");
@@ -2138,6 +2304,8 @@ async function handleDispatchCommand(
         }
         ctx.onRuntimeRequestDelivered?.(requestId);
       }
+      // Last, so that a thread whose next turn begins with the answer is never told to be at rest.
+      ctx.onUserInputRequestChanged?.(threadId);
     }
     const latest = await ctx.runtime.runPromise(
       Effect.gen(function* () {
@@ -2248,12 +2416,6 @@ async function handleDispatchCommand(
         } else if (type === "thread.unarchive") {
           eventType = "thread.unarchived";
           nextThread = { ...nextThread, archivedAt: null };
-        } else if (type === "thread.delete") {
-          if (cmd.onlyIfUnused === true && (proj.runs.length > 0 || proj.messages.length > 0)) {
-            return { seq: yield* eventStore.latestSequence(), changed: false };
-          }
-          eventType = "thread.deleted";
-          nextThread = { ...nextThread, deletedAt: now };
         } else if (type === "thread.settle") {
           eventType = "thread.settled";
           nextThread = { ...nextThread, settledAt: now, settledOverride: "settled" };
@@ -2370,15 +2532,10 @@ async function handleDispatchCommand(
     if (changed) {
       await broadcastThreadUpdate(ctx, threadId);
       await broadcastShellUpdate(ctx);
-      if (type === "thread.settle" || type === "thread.archive" || type === "thread.delete") {
+      if (type === "thread.settle" || type === "thread.archive") {
         ctx.onThreadLifecycle?.({
           threadId,
-          status:
-            type === "thread.settle"
-              ? "settled"
-              : type === "thread.archive"
-                ? "archived"
-                : "deleted",
+          status: type === "thread.settle" ? "settled" : "archived",
         });
       }
     }
@@ -3142,8 +3299,14 @@ export async function handleDoWsRpcMessage(
         continue;
       }
 
+      if (frame.tag === WS_METHODS.projectsMutate) {
+        const project = await mutateCloudProject(ctx, decodeProjectMutation(frame.payload));
+        sendExitSuccess(ws, requestId, encodeProject(project));
+        continue;
+      }
+
       if (frame.tag === WS_METHODS.projectsEnsureScratch) {
-        const projectId = await ensureCloudScratchProject(ctx);
+        const projectId = await ensureCloudWorkspaceProject(ctx);
         sendExitSuccess(ws, requestId, { projectId });
         continue;
       }

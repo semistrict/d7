@@ -726,12 +726,10 @@ const SETTINGS_ROWS = [
   },
   {
     id: "voice-transcription-destination",
-    title: msg("Transcribe with"),
+    title: msg("Cloud transcription"),
     to: "/settings/voice",
     searchTerms: [
-      msg(
-        "send microphone audio dictation destination speech voice stt transcription environment machine consent privacy cloud OpenAI Grok OpenRouter",
-      ),
+      msg("send microphone audio dictation speech voice stt transcription cloud OpenAI Dockyard"),
     ],
   },
   {
@@ -766,12 +764,6 @@ const SETTINGS_ROWS = [
     title: msg("Transcription language"),
     to: "/settings/voice",
     searchTerms: [msg("speech voice translate english auto detect")],
-  },
-  {
-    id: "speech-translate-to-english",
-    title: msg("Translate to English"),
-    to: "/settings/voice",
-    searchTerms: [msg("Recognition")],
   },
   {
     id: "speech-dictionary",
@@ -812,18 +804,6 @@ const SETTINGS_ROWS = [
     searchTerms: [msg("Cleanup"), msg("speech voice cleanup sorry scratch that fix mistake")],
   },
   {
-    id: "speech-silence-filtering",
-    title: msg("Silence filtering"),
-    to: "/settings/voice",
-    searchTerms: [msg("Recognition"), msg("voice speech vad silero pauses noise")],
-  },
-  {
-    id: "remove-filler-words",
-    title: msg("Remove filler words"),
-    to: "/settings/voice",
-    searchTerms: [msg("Recognition"), msg("voice speech transcription hesitation um uh cleanup")],
-  },
-  {
     id: "speech-post-processing",
     title: msg("Clean up transcripts"),
     to: "/settings/voice",
@@ -833,55 +813,10 @@ const SETTINGS_ROWS = [
     ],
   },
   {
-    id: "voice-raw-audio",
-    title: msg("Raw audio"),
-    to: "/settings/voice",
-    searchTerms: [
-      msg("Attach a recording instead of transcribing it when the model supports audio."),
-    ],
-  },
-  {
-    id: "speech-models",
-    title: msg("Transcription models"),
-    to: "/settings/voice",
-    searchTerms: [
-      msg(
-        "speech voice stt download whisper parakeet canary moonshine accuracy speed benchmark languages",
-      ),
-    ],
-  },
-  {
-    id: "speech-hardware",
-    title: msg("Transcription hardware and model unloading"),
-    to: "/settings/voice",
-    searchTerms: [
-      msg("Recognition"),
-      msg("Unload model"),
-      msg("Model memory"),
-      msg("Unload now"),
-      msg("speech voice stt advanced gpu cpu acceleration memory unload idle"),
-    ],
-  },
-  {
-    id: "speech-streaming",
-    title: msg("Streaming transcription"),
-    to: "/settings/voice",
-    searchTerms: [
-      msg("Recognition"),
-      msg("speech voice stt advanced native live preview batch after stopping slow lag"),
-    ],
-  },
-  {
     id: "microphone-test",
     title: msg("Test microphone"),
     to: "/settings/voice",
     searchTerms: [msg("test mic audio playback loopback record input level")],
-  },
-  {
-    id: "transcription-test",
-    title: msg("Test model"),
-    to: "/settings/voice",
-    searchTerms: [msg("test voice speech model transcription recognition")],
   },
   {
     id: "keep-running-in-tray",
@@ -1831,7 +1766,7 @@ const SETTINGS_ROWS = [
     title: msg("Linked environments"),
     to: "/settings/connections",
     targetId: "linked-environments",
-    searchTerms: [msg("link peer another machine vps agents work there handoff pairing code")],
+    searchTerms: [msg("link peer another machine vps agents work there handoff d7 cloud access")],
   },
   {
     id: "remote-environments",
@@ -2061,17 +1996,9 @@ const SETTINGS_SUBSECTIONS = {
       "speech-language",
       "speech-dictionary",
       "speech-post-processing",
-      "voice-raw-audio",
       "voice-microphone",
       "microphone-test",
       "dictation-shortcut-mode",
-      "speech-translate-to-english",
-      "speech-silence-filtering",
-      "remove-filler-words",
-      "speech-streaming",
-      "speech-hardware",
-      "speech-models",
-      "transcription-test",
       "speech-project-dictionary",
       "speech-cleanup-instructions",
       "speech-post-processing-model",

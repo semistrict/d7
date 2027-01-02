@@ -143,8 +143,8 @@
       ],
     },
     "apps/cloud-vm": {
-      // Companion Linux 7.4 + CladeFS Durable Object Worker and guest fetch script.
-      "entry": ["src/server.ts!", "cloudflare.config.ts", "scripts/fetch-guest.mjs"],
+      // Companion Linux 7.4 + CladeFS Durable Object Worker and its guest scripts.
+      "entry": ["src/server.ts!", "cloudflare.config.ts", "scripts/*.mjs"],
       "ignoreDependencies": ["@cloudflare/workers-types", "vite-plus"],
     },
     "apps/d7mini": {

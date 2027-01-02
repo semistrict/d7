@@ -2682,7 +2682,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   );
   const startSetupRecording = useStableCallback(() => void speechInput.setup.startRecording());
   // Another draft's recording dims this mic in place, so the footer keeps its width.
-  const showMic = speechInput.available || speechDownload || speechInput.busyElsewhere;
+  const showMic =
+    speechInput.available ||
+    speechInput.canRecordAudio ||
+    speechDownload ||
+    speechInput.busyElsewhere;
   const speechControls =
     showMic || speechInput.state.phase === "error" ? (
       <>
@@ -2691,9 +2695,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           download={speechDownload}
           disabled={
             dictationDisabled ||
-            (!speechInput.available && speechInput.state.errorAction !== "settings")
+            (!speechInput.available &&
+              !speechInput.canRecordAudio &&
+              speechInput.state.errorAction !== "settings")
           }
-          onStart={() => void speechInput.start()}
+          onStart={() => void speechInput.start(speechInput.rawAudio ? "audio" : "transcribe")}
           onCancel={() => speechInput.cancel()}
           onCancelDownload={() => void speechInput.setup.cancelDownload()}
           onSkipPostProcessing={() => speechInput.skipPostProcessing()}
@@ -2705,8 +2711,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
             state={speechInput.state}
             shortcutLabel={dictationShortcutLabel}
             rawAudio={speechInput.rawAudio}
+            canTranscribe={speechInput.available}
+            canRecordAudio={speechInput.canRecordAudio}
             disabled={micDisabled || speechInput.busyElsewhere}
-            onStart={() => void speechInput.start()}
+            onStart={() => void speechInput.start("transcribe")}
+            onStartAudio={() => void speechInput.start("audio")}
             onPrewarm={speechInput.prewarm}
             onStop={() => void speechInput.stop()}
             onCancel={() => speechInput.cancel()}

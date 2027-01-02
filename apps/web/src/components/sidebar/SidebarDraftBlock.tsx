@@ -14,7 +14,10 @@ import {
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { useShallow } from "zustand/react/shallow";
 import { composerDraftPreview } from "~/lib/terminalContext";
-import { useWorkstreamTitles } from "../cloud/multiplayer/multiplayerLiveStore";
+import {
+  useWorkstreamTitles,
+  type ActiveWorkstreamHighlight,
+} from "../cloud/multiplayer/multiplayerLiveStore";
 import { cn } from "~/lib/utils";
 import { markdownProseDirection, textDirection } from "~/textDirection";
 import { useTerminalLabelsByThreadKey } from "~/state/terminalSessions";
@@ -132,6 +135,8 @@ const SidebarDraftRow = memo(function SidebarDraftRow(props: {
   projectIconFallbacks: ReadonlyArray<ProjectFaviconProject>;
   projectDisplayName: string | null;
   isActive: boolean;
+  workstreamHighlight?: "active" | "peer" | undefined;
+  workstreamTint?: string | undefined;
   jumpLabel: string | null;
   cardHeight: string;
   onNavigate: (draftId: DraftId) => void;
@@ -216,20 +221,38 @@ const SidebarDraftRow = memo(function SidebarDraftRow(props: {
     event.stopPropagation();
     onDiscard(draftId);
   };
+  const effectiveWorkstreamHighlight =
+    props.workstreamTint === undefined
+      ? undefined
+      : props.isActive && props.workstreamHighlight === "active"
+        ? "active"
+        : !props.isActive && props.workstreamHighlight === "peer"
+          ? "peer"
+          : undefined;
+  const workstreamRowStyle: CSSProperties | undefined =
+    effectiveWorkstreamHighlight !== undefined && props.workstreamTint !== undefined
+      ? ({ "--workstream-tint": props.workstreamTint } as CSSProperties)
+      : undefined;
   return (
     <li className="list-none py-0.5">
       <div
         role="button"
         tabIndex={0}
         data-sidebar-row={`draft:${draftId}`}
+        data-workstream-highlight={effectiveWorkstreamHighlight}
+        style={workstreamRowStyle}
         aria-label={accessibility.label}
         aria-current={accessibility.current}
         data-testid="sidebar-draft-row"
         className={cn(
           "group/sidebar-row relative w-full cursor-pointer overflow-hidden rounded-md text-left text-sidebar-foreground outline-none select-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
           props.isActive
-            ? "bg-sidebar-row-active forced-colors:outline-2 forced-colors:outline-solid forced-colors:-outline-offset-2"
-            : draftSurfaceClassName,
+            ? effectiveWorkstreamHighlight === "active"
+              ? "sidebar-row-workstream-active light:ring-1 light:ring-inset forced-colors:outline-2 forced-colors:outline-solid forced-colors:-outline-offset-2"
+              : "bg-sidebar-row-active forced-colors:outline-2 forced-colors:outline-solid forced-colors:-outline-offset-2"
+            : effectiveWorkstreamHighlight === "peer"
+              ? "sidebar-row-workstream-peer"
+              : draftSurfaceClassName,
           isFileDragOver && "ring-1 ring-inset ring-primary/70",
         )}
         {...fileDropHandlers}
@@ -370,6 +393,7 @@ export const SidebarDraftBlock = memo(function SidebarDraftBlock(props: {
   projectIconFallbacksByKey?: ReadonlyMap<string, ReadonlyArray<EnvironmentProject>>;
   projectDisplayNameByKey: ReadonlyMap<string, string>;
   routeDraftId: string | null;
+  activeWorkstreamHighlight?: ActiveWorkstreamHighlight | null | undefined;
   layout: SidebarRowLayout;
   onNavigateToDraft: (draftId: DraftId) => void;
   onDraftContextMenu: (
@@ -410,6 +434,14 @@ export const SidebarDraftBlock = memo(function SidebarDraftBlock(props: {
     <>
       {drafts.map(({ composer, draftId, session }) => {
         const projectKey = `${session.environmentId}:${session.projectId}`;
+        const isActive = draftId === props.routeDraftId;
+        const workstreamHighlight =
+          props.activeWorkstreamHighlight == null ||
+          !props.activeWorkstreamHighlight.threadIds.has(session.threadId)
+            ? undefined
+            : isActive
+              ? "active"
+              : "peer";
         return (
           <SidebarDraftRow
             key={draftId}
@@ -425,7 +457,11 @@ export const SidebarDraftBlock = memo(function SidebarDraftBlock(props: {
               props.projectIconFallbacksByKey?.get(projectKey) ?? EMPTY_PROJECTS
             }
             projectDisplayName={props.projectDisplayNameByKey.get(projectKey) ?? null}
-            isActive={draftId === props.routeDraftId}
+            isActive={isActive}
+            workstreamHighlight={workstreamHighlight}
+            workstreamTint={
+              workstreamHighlight !== undefined ? props.activeWorkstreamHighlight?.tint : undefined
+            }
             jumpLabel={props.jumpLabelByDraftId?.get(draftId) ?? null}
             cardHeight={cardHeight}
             onNavigate={props.onNavigateToDraft}

@@ -49,7 +49,6 @@ import type { LinkedThreadRouteParams } from "./linkedThreadRoute";
 import { ReadOnlyComposerBar } from "./ReadOnlyComposerBar";
 import { ThreadInspectorHeader, type ThreadInspectorPresentation } from "./thread-inspector-header";
 import { CommandOutputNotice } from "./thread-command-output";
-import { useOpenLinkedThread } from "./useOpenLinkedThread";
 
 function ActivityRow(props: {
   readonly activity: ThreadFeedActivity;
@@ -423,7 +422,6 @@ export function LinkedThreadView(props: {
   const working = projection !== null && isLinkedThreadWorking(projection);
   const connection = useConnectLinkedEnvironment(target);
   const connectState = connection.state;
-  const openThread = useOpenLinkedThread();
   const shown = useRef(true);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- records unmount, so a connect that resolves after the view is gone navigates nowhere
   useEffect(() => {
@@ -437,16 +435,9 @@ export function LinkedThreadView(props: {
     };
   }, []);
   const connect = async () => {
-    const outcome = await connection.connect();
-    if (outcome.type === "unreachable" || !shown.current) return;
+    await connection.connect();
+    if (!shown.current) return;
     if (!inInspector && !navigation.isFocused()) return;
-    // The read-only view gives way either way: the thread opens where the app is now connected,
-    // or the add-environment screen takes its place. In the inspector the thread replaces it there.
-    if (outcome.type === "connected") {
-      if (!inInspector) navigation.goBack();
-      openThread({ environmentId: target.environmentId, threadId: target.threadId });
-      return;
-    }
     if (inInspector) navigation.navigate("ConnectionsNew", { linked: target.environmentId });
     else {
       navigation.dispatch(StackActions.replace("ConnectionsNew", { linked: target.environmentId }));

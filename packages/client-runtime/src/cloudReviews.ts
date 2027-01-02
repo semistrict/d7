@@ -1,5 +1,6 @@
 import type {
   CloudFindingDecision,
+  CloudFindingKind,
   CloudFindingQuickAction,
   CloudFindingSeverity,
   CloudReview,
@@ -103,6 +104,27 @@ export function cloudFindingSeverityLabel(
   }
 }
 
+export function cloudFindingIsDeviation(finding: Pick<CloudReviewFinding, "kind">): boolean {
+  return finding.kind === "deviation";
+}
+
+export function cloudFindingIsShortcut(finding: Pick<CloudReviewFinding, "kind">): boolean {
+  return finding.kind === "shortcut";
+}
+
+export function cloudFindingKindLabel(kind: CloudFindingKind, resolve: M = mSource): string {
+  switch (kind) {
+    case "deviation":
+      return resolve(msg({ context: "Cloud finding kind" })`Deviation`);
+    case "shortcut":
+      return resolve(
+        msg({ context: "Cloud finding kind, codebase workaround or shortcut" })`Shortcut`,
+      );
+    case "code":
+      return resolve(msg({ context: "Cloud finding kind" })`Code`);
+  }
+}
+
 export function cloudFindingDecisionLabel(
   decision: CloudFindingDecision,
   resolve: M = mSource,
@@ -158,24 +180,68 @@ export function cloudReviewTotalFindings(review: Pick<CloudReview, "counts">): n
 }
 
 export function cloudReviewCountsSummary(
-  review: Pick<CloudReview, "state" | "counts">,
+  review: Pick<CloudReview, "state" | "counts"> & {
+    readonly findings?: ReadonlyArray<Pick<CloudReviewFinding, "kind" | "severity">> | undefined;
+  },
   resolve: M = mSource,
 ): string {
+  const deviations = review.counts.deviations ?? 0;
+  const shortcuts = review.counts.shortcuts ?? 0;
+  const specialKindsTotal = deviations + shortcuts;
+  const total = cloudReviewTotalFindings(review);
+  let important = review.counts.important;
+  let preExisting = review.counts.preExisting;
+  let nits = review.counts.nits;
+
+  if (specialKindsTotal > 0 && review.findings && review.findings.length > 0) {
+    important = 0;
+    preExisting = 0;
+    nits = 0;
+    for (const finding of review.findings) {
+      if (finding.kind === "deviation" || finding.kind === "shortcut") continue;
+      if (finding.severity === "important") important += 1;
+      else if (finding.severity === "pre_existing") preExisting += 1;
+      else nits += 1;
+    }
+  } else if (specialKindsTotal > 0 && specialKindsTotal >= total) {
+    important = 0;
+    preExisting = 0;
+    nits = 0;
+  }
+
   const parts: string[] = [];
-  if (review.counts.important > 0) {
+  if (important > 0) {
+    parts.push(`${important} ${resolve(msg({ context: "Cloud finding count" })`important`)}`);
+  }
+  if (deviations > 0) {
     parts.push(
-      `${review.counts.important} ${resolve(msg({ context: "Cloud finding count" })`important`)}`,
+      `${deviations} ${
+        deviations === 1
+          ? resolve(msg({ context: "Cloud finding count" })`deviation`)
+          : resolve(msg({ context: "Cloud finding count" })`deviations`)
+      }`,
     );
   }
-  if (review.counts.preExisting > 0) {
+  if (shortcuts > 0) {
     parts.push(
-      `${review.counts.preExisting} ${resolve(msg({ context: "Cloud finding count" })`pre-existing`)}`,
+      `${shortcuts} ${
+        shortcuts === 1
+          ? resolve(
+              msg({ context: "Cloud finding count, codebase workaround or shortcut" })`shortcut`,
+            )
+          : resolve(
+              msg({ context: "Cloud finding count, codebase workaround or shortcut" })`shortcuts`,
+            )
+      }`,
     );
   }
-  if (review.counts.nits > 0) {
+  if (preExisting > 0) {
+    parts.push(`${preExisting} ${resolve(msg({ context: "Cloud finding count" })`pre-existing`)}`);
+  }
+  if (nits > 0) {
     parts.push(
-      `${review.counts.nits} ${
-        review.counts.nits === 1
+      `${nits} ${
+        nits === 1
           ? resolve(msg({ context: "Cloud finding count" })`nit`)
           : resolve(msg({ context: "Cloud finding count" })`nits`)
       }`,
@@ -240,6 +306,30 @@ export function sortCloudFindings(
     if (severityDiff !== 0) return severityDiff;
     return left.id - right.id;
   });
+}
+
+export function partitionCloudFindings(findings: ReadonlyArray<CloudReviewFinding>): {
+  readonly codeFindings: ReadonlyArray<CloudReviewFinding>;
+  readonly deviationFindings: ReadonlyArray<CloudReviewFinding>;
+  readonly shortcutFindings: ReadonlyArray<CloudReviewFinding>;
+} {
+  const code: CloudReviewFinding[] = [];
+  const deviations: CloudReviewFinding[] = [];
+  const shortcuts: CloudReviewFinding[] = [];
+  for (const finding of findings) {
+    if (cloudFindingIsDeviation(finding)) {
+      deviations.push(finding);
+    } else if (cloudFindingIsShortcut(finding)) {
+      shortcuts.push(finding);
+    } else {
+      code.push(finding);
+    }
+  }
+  return {
+    codeFindings: sortCloudFindings(code),
+    deviationFindings: sortCloudFindings(deviations),
+    shortcutFindings: sortCloudFindings(shortcuts),
+  };
 }
 
 export function sortCloudReviews(reviews: ReadonlyArray<CloudReview>): ReadonlyArray<CloudReview> {

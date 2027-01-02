@@ -224,7 +224,10 @@ export const make = Effect.gen(function* () {
         "generateReviewGuide",
         input.modelSelection,
         input.projectId,
-        (service, modelSelection) => service.generateReviewGuide({ ...input, modelSelection }),
+        (service, modelSelection) =>
+          service
+            .generateReviewGuide({ ...input, modelSelection })
+            .pipe(Effect.map((result) => ({ ...result, modelSelection }))),
       );
     }),
     generateThreadRecap: Effect.fn("TextGeneration.generateThreadRecap")(function (input) {

@@ -1,3 +1,4 @@
+import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import {
   composerRequiresModifier,
   composerShortcutEmpty,
@@ -420,6 +421,7 @@ import type {
 } from "./chat/MessagesTimeline";
 import type { ReviewCommentContext } from "../reviewCommentContext";
 import type { RightPanelSelectionQuoteActions } from "./chat/ProseSelectionToolbar";
+import { ProseSelectionActionsContext } from "./chat/ProseSelectionScope";
 import { ThreadTimeline } from "./chat/ThreadTimeline";
 import { NativeChildWorkDialog } from "./chat/NativeChildWorkDialog";
 import { ProviderSubagentBar } from "./chat/ProviderSubagentBar";
@@ -3910,6 +3912,7 @@ export default function ChatView(props: ChatViewProps) {
       title: candidatesToAdd.some((candidate) => !candidate.hasAccess)
         ? gt`Added to thread and notified`
         : gt`Added to thread`,
+      data: { about: formatThreadLink(scopeThreadRef(environmentId, promptState.threadId)) },
     });
   };
 
@@ -5466,7 +5469,9 @@ export default function ChatView(props: ChatViewProps) {
       checkpoints={serverProjection?.checkpoints}
       checkpointScopes={serverProjection?.checkpointScopes}
     >
-      {content}
+      <ProseSelectionActionsContext value={selectionQuoteActions}>
+        {content}
+      </ProseSelectionActionsContext>
     </FileMetadataThreadProvider>
   );
 }

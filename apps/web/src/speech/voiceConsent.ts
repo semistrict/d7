@@ -2,7 +2,6 @@ import {
   activeAudioChoice as activeChoice,
   AudioChoice,
   type AudioDestination,
-  AudioGrant as Grant,
   pendingAudioGrant as pendingGrant,
   VOICE_AUDIO_GRANT_STORAGE_KEY as AUDIO_KEY,
   voiceAudioGrantSavedKey as savedKey,
@@ -23,19 +22,7 @@ export type { AudioDestination };
 
 // Separate keys: a stale window saving ordinary preferences must not restore either grant.
 const CLEANUP_KEY = "t3code:voice-cleanup-grant:v1";
-const sameGrant = Schema.toEquivalence(Schema.NullOr(Grant));
-const RAW_AUDIO_KEY = "t3code:voice-raw-audio:v1";
-const RawAudioChoice = Schema.NullOr(Schema.Boolean);
-
-/** Unset and false both dictate. Only unset still needs the first-use hint. */
-export function useRawAudioChoice() {
-  return useLocalStorage(RAW_AUDIO_KEY, null, RawAudioChoice);
-}
-export function readRawAudioChoice() {
-  return readLocalStorageValue(RAW_AUDIO_KEY, null, RawAudioChoice);
-}
 const CleanupGrant = Schema.NullOr(Schema.String);
-const decodeChoice = Schema.decodeSync(Schema.fromJsonString(AudioChoice));
 const readChoice = () => readLocalStorageValue(AUDIO_KEY, null, AudioChoice);
 
 function readSaveMarker(id: string | undefined) {
@@ -82,34 +69,6 @@ export function pendingCloudAudioChoice(
     if (pendingGrant(readChoice())?.id === pending.id)
       writeLocalStorageValue(savedKey(pending.id), true, false, Schema.Boolean);
   };
-}
-
-// Bind this recording to this act of consent, even if the user later reselects the same destination.
-export function bindAudioGrant(id: string) {
-  try {
-    let cachedRaw: string | null = null;
-    let choice: AudioChoice = null;
-    const current = () => {
-      const raw = window.localStorage.getItem(AUDIO_KEY);
-      if (raw !== cachedRaw) {
-        choice = raw ? decodeChoice(raw) : null;
-        cachedRaw = raw;
-      }
-      const active = activeChoice(choice, readSaveMarker(pendingGrant(choice)?.id));
-      return active === "off" ? null : active;
-    };
-    const bound = current();
-    if (bound?.id !== id) return () => false;
-    return () => {
-      try {
-        return sameGrant(current(), bound);
-      } catch {
-        return false;
-      }
-    };
-  } catch {
-    return () => false;
-  }
 }
 
 export function useCleanupGrant() {

@@ -5,6 +5,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { EnvironmentId, EventId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { DeviceId } from "@t3tools/contracts/device";
+import { TRANSACT_TOOL_NAME } from "@t3tools/contracts/dockyardProtocol";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import { PreviewTabId } from "@t3tools/contracts/preview";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
@@ -2042,7 +2043,7 @@ it.effect("tool_search for pull_request finds the tools that create and merge on
   }),
 );
 
-it.effect("tool_search for review ranks d7_review_* above preview_* tools", () =>
+it.effect("tool_search for review ranks the cloud tool above preview_* tools", () =>
   Effect.gen(function* () {
     const previewTools = [
       "preview_dialog",
@@ -2057,24 +2058,19 @@ it.effect("tool_search for review ranks d7_review_* above preview_* tools", () =
       "preview_recording_start",
       "preview_screenshot",
     ].map((name) => ({ name, description: name, inputSchema: { type: "object" } }));
-    const reviewTools = [
-      "d7_review_request",
-      "d7_review_list",
-      "d7_review_show",
-      "d7_review_start",
-      "d7_review_findings",
-      "d7_review_finish",
-      "d7_review_triage",
-    ].map((name) => ({ name, description: name, inputSchema: { type: "object" } }));
     const exposure = McpToolExposure.make(
       () => previewTools,
       () => Effect.void,
-      Effect.succeed(reviewTools),
+      Effect.succeed([
+        {
+          name: TRANSACT_TOOL_NAME,
+          description: "Workstreams, memories and code reviews.",
+          inputSchema: { type: "object" },
+        },
+      ]),
     );
     const found = yield* exposure.search("session", "review", { mode: "deferred-proxy" });
-    expect(found.tools.slice(0, reviewTools.length).map((tool) => tool.name)).toEqual(
-      reviewTools.map((tool) => tool.name),
-    );
+    expect(found.tools[0]?.name).toBe(TRANSACT_TOOL_NAME);
   }),
 );
 

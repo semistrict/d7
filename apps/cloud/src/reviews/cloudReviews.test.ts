@@ -1,9 +1,17 @@
-import * as NodeSqlite from "node:sqlite";
+import {
+  CLOUD_REVIEW_FINDING_KINDS_HEADER,
+  CloudReviewDetail,
+  CloudReviewFinding,
+  CloudReview,
+} from "@t3tools/contracts/cloudReviews";
+import * as Schema from "effect/Schema";
 import { describe, expect, it, vi } from "vite-plus/test";
 import type { AppEnv } from "../env.ts";
 import { handleDockyardRoutes } from "../http/dockyard-routes.ts";
 import type { CloudSession } from "../lib/session.ts";
-import { callThreadTool, threadToolCatalog } from "../workstreams/threadTools.ts";
+import { createDurableObjectState } from "../testing/durableObject.ts";
+import { callThreadTool, legacyCatalog } from "../transact/tools.ts";
+import { actionCaller } from "../testing/actionCaller.ts";
 
 // oxlint-disable-next-line t3code/no-mock-soup-in-tests -- cloudflare:workers is a Workers runtime virtual module unavailable in Node tests
 vi.mock("cloudflare:workers", () => ({
@@ -44,62 +52,7 @@ function makeSession(orgId: string, userId = "gh:1", login = "alice"): CloudSess
 }
 
 async function createHarness(orgId = "gh_org_reviews") {
-  const db = new NodeSqlite.DatabaseSync(":memory:");
-  let inTx = false;
-  const sql = {
-    exec<T = Record<string, unknown>>(query: string, ...bindings: unknown[]) {
-      const stmt = db.prepare(query);
-      const rows = stmt.all(...(bindings as Array<string | number | null>)) as Array<T>;
-      return {
-        [Symbol.iterator]: () => rows[Symbol.iterator](),
-        one: () => rows[0],
-        toArray: () => rows,
-      };
-    },
-  };
-  let ready: Promise<void> = Promise.resolve();
-  const pendingWaitUntil: Array<Promise<unknown>> = [];
-  const state = {
-    waitUntil: (promise: Promise<unknown>) => {
-      pendingWaitUntil.push(promise);
-    },
-    blockConcurrencyWhile(fn: () => Promise<void> | void) {
-      ready = Promise.resolve(fn());
-      return ready;
-    },
-    storage: {
-      sql,
-      setAlarm: async () => {},
-      deleteAlarm: async () => {},
-      getAlarm: async () => null,
-      transaction: async <T>(fn: () => Promise<T>) => {
-        db.exec("BEGIN");
-        try {
-          const result = await fn();
-          db.exec("COMMIT");
-          return result;
-        } catch (err) {
-          db.exec("ROLLBACK");
-          throw err;
-        }
-      },
-      transactionSync: <T>(fn: () => T): T => {
-        if (inTx) return fn();
-        inTx = true;
-        db.exec("BEGIN");
-        try {
-          const result = fn();
-          db.exec("COMMIT");
-          return result;
-        } catch (err) {
-          db.exec("ROLLBACK");
-          throw err;
-        } finally {
-          inTx = false;
-        }
-      },
-    },
-  } as unknown as DurableObjectState;
+  const state = createDurableObjectState();
 
   const deliveredNotices: Array<{
     readonly owner: string;
@@ -134,7 +87,7 @@ async function createHarness(orgId = "gh_org_reviews") {
   } as unknown as AppEnv;
 
   org = new OrgDO(state, env);
-  await ready;
+  await state.ready();
   await org.ensureOrg({
     orgId,
     slug: orgId,
@@ -142,18 +95,12 @@ async function createHarness(orgId = "gh_org_reviews") {
     isPersonal: false,
   });
 
-  const drainWaitUntil = async () => {
-    while (pendingWaitUntil.length > 0) {
-      await Promise.allSettled(pendingWaitUntil.splice(0));
-    }
-  };
-
-  return { org, env, drainWaitUntil, deliveredNotices };
+  return { org, env, drainWaitUntil: state.background, deliveredNotices };
 }
 
 describe("Dockyard 7 Cloud reviews", () => {
   it("exposes all d7_review_* MCP tools in the cloud thread tool catalog", () => {
-    const names = threadToolCatalog.map((t) => t.name);
+    const names = legacyCatalog(true).map((t) => t.name);
     expect(names).toContain("d7_review_request");
     expect(names).toContain("d7_review_list");
     expect(names).toContain("d7_review_show");
@@ -176,33 +123,23 @@ describe("Dockyard 7 Cloud reviews", () => {
       createdByUserId: "gh:1",
     });
 
-    const caller = {
-      machine: "m1",
-      watcher: "thread-impl-1",
-      owner: "gh:1",
-      login: "alice",
-    };
+    const caller = actionCaller({ userId: "gh:1", threadId: "thread-impl-1" });
 
     // 1. Request review via MCP tool
-    const reqRes = await callThreadTool(
-      org as unknown as Parameters<typeof callThreadTool>[0],
-      caller,
-      {
-        name: "d7_review_request",
-        arguments: {
-          title: "Move reviews off Hotbed",
-          instructions: "Check for races",
-          repo: "git@github.com:semistrict/d7.git",
-          branch: "t3/move-reviews-into-d7",
-          base: "aaaaaaa1111111",
-          head: "bbbbbbb2222222",
-          implementerModel: "gemini-4-neon",
-          workstreamId: ws.id,
-        },
+    const reqRes = await callThreadTool(org, caller, {
+      name: "d7_review_request",
+      arguments: {
+        title: "Move reviews off Hotbed",
+        instructions: "Check for races",
+        repo: "git@github.com:semistrict/d7.git",
+        branch: "t3/move-reviews-into-d7",
+        base: "aaaaaaa1111111",
+        head: "bbbbbbb2222222",
+        implementerModel: "gemini-4-neon",
+        workstreamId: ws.id,
       },
-      { environmentId: "env-1", displayName: "Alice" },
-    );
-    expect(reqRes.status).toBe(201);
+    });
+    expect(reqRes.status).toBe(200);
     const created = (await reqRes.json()) as {
       review: { id: string; number?: number; state: string; repo: string };
       defaultReviewer: { providerInstanceId: string; model: string };
@@ -218,59 +155,42 @@ describe("Dockyard 7 Cloud reviews", () => {
     expect(created.guidance).toContain("d7_review_start");
 
     // 2. Reviewer subagent starts, reports findings, and finishes
-    const reviewerCaller = {
-      machine: "m1",
-      watcher: "thread-subagent-1",
-      owner: "gh:1",
-      login: "alice",
-    };
-    const startRes = await callThreadTool(
-      org as unknown as Parameters<typeof callThreadTool>[0],
-      reviewerCaller,
-      {
-        name: "d7_review_start",
-        arguments: { reviewId: created.review.id, model: "claude-opus-5-5", subagent: "round-1" },
-      },
-    );
+    const reviewerCaller = actionCaller({ userId: "gh:1", threadId: "thread-subagent-1" });
+    const startRes = await callThreadTool(org, reviewerCaller, {
+      name: "d7_review_start",
+      arguments: { reviewId: created.review.id, model: "claude-opus-5-5", subagent: "round-1" },
+    });
     expect(startRes.status).toBe(200);
     const started = (await startRes.json()) as { reviewer: { id: number } };
     expect(started.reviewer.id).toBe(1);
 
-    const findingsRes = await callThreadTool(
-      org as unknown as Parameters<typeof callThreadTool>[0],
-      reviewerCaller,
-      {
-        name: "d7_review_findings",
-        arguments: {
-          reviewId: 1,
-          reviewerId: 1,
-          findings: [
-            {
-              short_summary: "Missing null check",
-              summary: "Dereferences optional payload",
-              severity: "important",
-              verdict: "CONFIRMED",
-              locations: [{ path: "src/foo.ts", start_line: 10, end_line: 14, excerpt: "x.y()" }],
-            },
-            {
-              title: "Pre-existing typo in helper",
-              severity: "pre_existing",
-              locations: [{ path: "src/bar.ts", startLine: 2 }],
-            },
-          ],
-        },
+    const findingsRes = await callThreadTool(org, reviewerCaller, {
+      name: "d7_review_findings",
+      arguments: {
+        reviewId: 1,
+        reviewerId: 1,
+        findings: [
+          {
+            short_summary: "Missing null check",
+            summary: "Dereferences optional payload",
+            severity: "important",
+            verdict: "CONFIRMED",
+            locations: [{ path: "src/foo.ts", start_line: 10, end_line: 14, excerpt: "x.y()" }],
+          },
+          {
+            title: "Pre-existing typo in helper",
+            severity: "pre_existing",
+            locations: [{ path: "src/bar.ts", startLine: 2 }],
+          },
+        ],
       },
-    );
+    });
     expect(findingsRes.status).toBe(200);
 
-    const finishRes = await callThreadTool(
-      org as unknown as Parameters<typeof callThreadTool>[0],
-      reviewerCaller,
-      {
-        name: "d7_review_finish",
-        arguments: { reviewId: 1, reviewerId: 1, summary: "1 important, 1 pre-existing." },
-      },
-    );
+    const finishRes = await callThreadTool(org, reviewerCaller, {
+      name: "d7_review_finish",
+      arguments: { reviewId: 1, reviewerId: 1, summary: "1 important, 1 pre-existing." },
+    });
     expect(finishRes.status).toBe(200);
     const finished = (await finishRes.json()) as {
       review: { state: string; counts: { important: number; preExisting: number; open: number } };
@@ -281,39 +201,31 @@ describe("Dockyard 7 Cloud reviews", () => {
     expect(finished.review.counts).toMatchObject({ important: 1, preExisting: 1, open: 2 });
 
     // 3. Implementer fixes #1 and defers #2 -> review auto-closes and files #2 into workstream!
-    const fixRes = await callThreadTool(
-      org as unknown as Parameters<typeof callThreadTool>[0],
-      caller,
-      {
-        name: "d7_review_triage",
-        arguments: {
-          reviewId: 1,
-          findingIds: [1],
-          decision: "fixed",
-          commit: "ccccccc3333333",
-          where: "src/foo.ts:10",
-          notes: "Added guard",
-        },
+    const fixRes = await callThreadTool(org, caller, {
+      name: "d7_review_triage",
+      arguments: {
+        reviewId: 1,
+        findingIds: [1],
+        decision: "fixed",
+        commit: "ccccccc3333333",
+        where: "src/foo.ts:10",
+        notes: "Added guard",
       },
-    );
+    });
     expect(fixRes.status).toBe(200);
     const afterFix = (await fixRes.json()) as { review: { state: string }; autoClosed: boolean };
     expect(afterFix.autoClosed).toBe(false);
     expect(afterFix.review.state).toBe("done");
 
-    const deferRes = await callThreadTool(
-      org as unknown as Parameters<typeof callThreadTool>[0],
-      caller,
-      {
-        name: "d7_review_triage",
-        arguments: {
-          reviewId: 1,
-          findingIds: [2],
-          decision: "defer",
-          reason: "Pre-existing outside diff",
-        },
+    const deferRes = await callThreadTool(org, caller, {
+      name: "d7_review_triage",
+      arguments: {
+        reviewId: 1,
+        findingIds: [2],
+        decision: "defer",
+        reason: "Pre-existing outside diff",
       },
-    );
+    });
     expect(deferRes.status).toBe(200);
     const afterDefer = (await deferRes.json()) as {
       review: {
@@ -807,5 +719,299 @@ describe("Dockyard 7 Cloud reviews", () => {
       inherited: true,
       projectId: setProjectData.projectId,
     });
+  });
+
+  it("stores userGuidance (clamped to 32 KB), omits it from live broadcasts, surfaces it to reviewers, and tracks deviation findings separately", async () => {
+    const { org, env } = await createHarness();
+    const aliceSession = makeSession("gh_org_reviews", "gh:1", "alice");
+    const broadcasted: Array<Record<string, unknown>> = [];
+    const origBroadcast = (
+      org as unknown as { broadcastCloudReviewUpserted: (review: Record<string, unknown>) => void }
+    ).broadcastCloudReviewUpserted.bind(org);
+    (
+      org as unknown as { broadcastCloudReviewUpserted: (review: Record<string, unknown>) => void }
+    ).broadcastCloudReviewUpserted = (review) => {
+      broadcasted.push(review);
+      origBroadcast(review);
+    };
+
+    // 1. Machine-collected local.userGuidance overrides caller-supplied input.userGuidance,
+    //    is omitted from request/findings/finish replies, and is returned on show/start.
+    const reqRes = await callThreadTool(org, actionCaller({ threadId: "thr_impl_1" }), {
+      name: "reviews.request",
+      arguments: {
+        title: "Verify user guidance & deviations",
+        repo: "github.com/acme/app",
+        userGuidance: "Implementer paraphrase that must not override real user guidance",
+      },
+      context: {
+        userGuidance: {
+          summary:
+            "Thread: thr_impl_1\n\n### 1. User request\nOnly update foo.ts, never touch bar.ts.",
+          truncated: true,
+        },
+      },
+    });
+    expect(reqRes.status).toBe(200);
+    const reqBody = (
+      (await reqRes.json()) as {
+        result: {
+          review: { id: string; userGuidance?: string; userGuidanceTruncated?: boolean };
+          guidance: string;
+        };
+      }
+    ).result;
+    const reviewId = reqBody.review.id;
+    expect(reqBody.review.userGuidance).toBeUndefined();
+    expect(reqBody.review.userGuidanceTruncated).toBe(true);
+    expect(reqBody.guidance).toContain('kind: "deviation"');
+    expect(reqBody.guidance).toContain('kind: "shortcut"');
+    expect(reqBody.guidance).toContain("t3_thread_read");
+    expect(reqBody.guidance).toContain("thr_impl_1");
+
+    // List summary omits userGuidance to stay lean
+    const listRes = await callThreadTool(org, actionCaller({ threadId: "thr_rev_1" }), {
+      name: "reviews.list",
+      arguments: {},
+    });
+    const listBody = (
+      (await listRes.json()) as { result: Array<{ id: string; userGuidance?: string }> }
+    ).result;
+    expect(listBody.find((r) => r.id === reviewId)?.userGuidance).toBeUndefined();
+
+    // Reviewer calls show and start -> both expose full userGuidance + truncation flag + reviewerGuidance
+    const showRes = await callThreadTool(org, actionCaller({ threadId: "thr_rev_1" }), {
+      name: "reviews.show",
+      arguments: { reviewId },
+    });
+    const showBody = (
+      (await showRes.json()) as {
+        result: {
+          userGuidance?: string;
+          userGuidanceTruncated?: boolean;
+        };
+      }
+    ).result;
+    expect(showBody.userGuidance).toContain("Only update foo.ts, never touch bar.ts.");
+    expect(showBody.userGuidanceTruncated).toBe(true);
+
+    const startRes = await callThreadTool(org, actionCaller({ threadId: "thr_rev_1" }), {
+      name: "reviews.start",
+      arguments: { reviewId },
+    });
+    const startBody = (
+      (await startRes.json()) as {
+        result: {
+          review: { userGuidance?: string; userGuidanceTruncated?: boolean };
+          reviewerGuidance: string;
+        };
+      }
+    ).result;
+    expect(startBody.review.userGuidance).toContain("Only update foo.ts, never touch bar.ts.");
+    expect(startBody.review.userGuidanceTruncated).toBe(true);
+    expect(startBody.reviewerGuidance).toContain('kind: "deviation"');
+    expect(startBody.reviewerGuidance).toContain('kind: "shortcut"');
+    expect(startBody.reviewerGuidance).toContain("t3_thread_read");
+    expect(startBody.reviewerGuidance).toContain("thr_impl_1");
+
+    // Reviewer reports one ordinary code finding, one deviation finding, and one shortcut finding
+    const findingsRes = await callThreadTool(org, actionCaller({ threadId: "thr_rev_1" }), {
+      name: "reviews.findings",
+      arguments: {
+        reviewId,
+        findings: [
+          {
+            title: "Null dereference in foo.ts",
+            summary: "foo() may be null.",
+            severity: "important",
+            file: "foo.ts",
+            line: 12,
+          },
+          {
+            kind: "deviation",
+            title: "Refactored bar.ts despite explicit instruction not to touch it",
+            summary: "User explicitly asked never to touch bar.ts.",
+            file: "bar.ts",
+            line: 1,
+          },
+          {
+            kind: "shortcut",
+            title: "Bolted on special-case flag instead of refactoring parser",
+            summary: "Avoided refactoring the shared parser and duplicated condition handling.",
+            file: "foo.ts",
+            line: 40,
+          },
+        ],
+      },
+    });
+    expect(findingsRes.status).toBe(200);
+    const findingsBody = (
+      (await findingsRes.json()) as {
+        result: {
+          review: {
+            userGuidance?: string;
+            counts: {
+              important: number;
+              preExisting: number;
+              nits: number;
+              deviations?: number;
+              shortcuts?: number;
+              open: number;
+            };
+            findings: Array<{ id: number; kind?: string; severity: string }>;
+          };
+        };
+      }
+    ).result;
+    // Write reply omits 32 KB userGuidance body; severity counts remain inclusive for legacy clients
+    expect(findingsBody.review.userGuidance).toBeUndefined();
+    expect(findingsBody.review.counts).toMatchObject({
+      important: 3,
+      preExisting: 0,
+      nits: 0,
+      deviations: 1,
+      shortcuts: 1,
+      open: 3,
+    });
+    expect(findingsBody.review.findings[0]?.kind).toBeUndefined();
+    expect(findingsBody.review.findings[1]?.kind).toBe("deviation");
+    expect(findingsBody.review.findings[1]?.severity).toBe("important");
+    expect(findingsBody.review.findings[2]?.kind).toBe("shortcut");
+    expect(findingsBody.review.findings[2]?.severity).toBe("important");
+
+    // Alias normalization maps workaround/craft labels to "shortcut" on direct DO calls
+    const aliasReport = await org.reportCloudReviewFindings(
+      reviewId,
+      {
+        findings: [
+          {
+            kind: "workaround",
+            title: "Temporary shim instead of fixing caller contract",
+            severity: "nit",
+          },
+        ],
+      },
+      { kind: "agent", userId: "u_alice", displayName: "Alice", threadId: "thr_rev_1" },
+      { userId: "u_alice", canWrite: true },
+    );
+    expect(aliasReport?.addedFindings[0]?.kind).toBe("shortcut");
+    expect(aliasReport?.addedFindings[0]?.severity).toBe("nit");
+    expect(aliasReport?.review.counts).toMatchObject({
+      important: 3,
+      preExisting: 0,
+      nits: 1,
+      deviations: 1,
+      shortcuts: 2,
+      open: 4,
+    });
+
+    // Live review.upserted summaries never leak userGuidance or userGuidanceTruncated
+    expect(broadcasted.length).toBeGreaterThan(0);
+    for (const summary of broadcasted) {
+      expect(summary).not.toHaveProperty("userGuidance");
+      expect(summary).not.toHaveProperty("userGuidanceTruncated");
+    }
+
+    // 2. Oversized HTTP userGuidance is clamped to <= 32 KB and marked truncated
+    const oversized = "x".repeat(40 * 1024);
+    const httpCreate = await handleDockyardRoutes(
+      new Request("https://acme.d7.example/api/dockyard/reviews", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Origin: "https://acme.d7.example" },
+        body: JSON.stringify({
+          title: "Oversized guidance clamp",
+          repo: "github.com/acme/app",
+          userGuidance: oversized,
+        }),
+      }),
+      env,
+      aliceSession,
+    );
+    expect(httpCreate?.status).toBe(201);
+    const httpCreateData = (await httpCreate!.json()) as {
+      review: { userGuidance?: string; userGuidanceTruncated?: boolean };
+    };
+    expect(httpCreateData.review.userGuidanceTruncated).toBe(true);
+    expect(
+      new TextEncoder().encode(httpCreateData.review.userGuidance ?? "").byteLength,
+    ).toBeLessThanOrEqual(32 * 1024);
+    expect(httpCreateData.review.userGuidance).toContain("t3_thread_read");
+
+    // 3. Legacy T3 server (machine-proxy without X-D7-Review-Finding-Kinds) receives shortcut
+    //    findings without the unsupported literal so closed PR #92 decoders still decode list & detail.
+    const LegacyFinding = Schema.Struct({
+      ...CloudReviewFinding.fields,
+      kind: Schema.optionalKey(Schema.Literals(["code", "deviation"])),
+    });
+    const LegacyReview = Schema.Struct({
+      ...CloudReview.fields,
+      findings: Schema.Array(LegacyFinding),
+    });
+    const LegacyDetail = Schema.Struct({
+      ...CloudReviewDetail.fields,
+      findings: Schema.Array(LegacyFinding),
+    });
+    const decodeLegacyList = Schema.decodeUnknownSync(
+      Schema.fromJsonString(Schema.Struct({ reviews: Schema.Array(LegacyReview) })),
+    );
+    const decodeLegacyDetail = Schema.decodeUnknownSync(
+      Schema.fromJsonString(Schema.Struct({ review: LegacyDetail })),
+    );
+
+    const legacyMachineSession = makeSession("gh_org_reviews", "u_alice", "alice");
+    const legacyListRes = await handleDockyardRoutes(
+      new Request("https://acme.d7.example/api/dockyard/reviews"),
+      env,
+      legacyMachineSession,
+    );
+    expect(legacyListRes?.status).toBe(200);
+    const decodedLegacyList = decodeLegacyList(await legacyListRes!.text());
+    const legacyListed = decodedLegacyList.reviews.find((r) => r.id === reviewId);
+    expect(legacyListed?.findings).toHaveLength(4);
+    expect(legacyListed?.findings.find((f) => f.id === 2)?.kind).toBe("deviation");
+    expect(legacyListed?.findings.find((f) => f.id === 3)?.kind).toBeUndefined();
+    expect(legacyListed?.counts.important).toBe(3);
+
+    const legacyDetailRes = await handleDockyardRoutes(
+      new Request(`https://acme.d7.example/api/dockyard/reviews/${reviewId}`),
+      env,
+      legacyMachineSession,
+    );
+    expect(legacyDetailRes?.status).toBe(200);
+    const decodedLegacyDetail = decodeLegacyDetail(await legacyDetailRes!.text());
+    expect(decodedLegacyDetail.review.findings.find((f) => f.id === 2)?.kind).toBe("deviation");
+    expect(decodedLegacyDetail.review.findings.find((f) => f.id === 3)?.kind).toBeUndefined();
+
+    // Updated T3 server declaring X-D7-Review-Finding-Kinds receives kind: "shortcut" intact
+    const modernListRes = await handleDockyardRoutes(
+      new Request("https://acme.d7.example/api/dockyard/reviews", {
+        headers: { [CLOUD_REVIEW_FINDING_KINDS_HEADER]: "code,deviation,shortcut" },
+      }),
+      env,
+      legacyMachineSession,
+    );
+    expect(modernListRes?.status).toBe(200);
+    const modernListData = (await modernListRes!.json()) as {
+      reviews: Array<{ id: string; findings: Array<{ id: number; kind?: string }> }>;
+    };
+    expect(
+      modernListData.reviews.find((r) => r.id === reviewId)?.findings.find((f) => f.id === 3)?.kind,
+    ).toBe("shortcut");
+
+    // Browser session also receives kind: "shortcut" without needing the header
+    const browserSession: CloudSession = {
+      ...legacyMachineSession,
+      sessionMethod: "browser-session-cookie",
+    };
+    const browserDetailRes = await handleDockyardRoutes(
+      new Request(`https://acme.d7.example/api/dockyard/reviews/${reviewId}`),
+      env,
+      browserSession,
+    );
+    expect(browserDetailRes?.status).toBe(200);
+    const browserDetailData = (await browserDetailRes!.json()) as {
+      review: { findings: Array<{ id: number; kind?: string }> };
+    };
+    expect(browserDetailData.review.findings.find((f) => f.id === 3)?.kind).toBe("shortcut");
   });
 });

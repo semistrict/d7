@@ -37,7 +37,6 @@ import { EnvironmentRouteScreen } from "./EnvironmentRouteScreen.tsx";
 import { EnvironmentsScreen } from "./EnvironmentsScreen.tsx";
 import { LabsScreen } from "./LabsScreen.tsx";
 import { LinkedEnvironmentsScreen } from "./LinkedEnvironmentsScreen.tsx";
-import { LinkEnvironmentScreen } from "./LinkEnvironmentScreen.tsx";
 import { PullRequestRoutingScreen } from "./PullRequestRoutingScreen.tsx";
 import { ThemeEditorScreen } from "./ThemeEditorScreen.tsx";
 import {
@@ -211,11 +210,6 @@ export function SettingsTab() {
         name="PairingLink"
         component={PairingLinkScreen}
         options={{ title: m(msg("New pairing link")) }}
-      />
-      <SettingsStack.Screen
-        name="LinkEnvironment"
-        component={LinkEnvironmentScreen}
-        options={{ title: m(msg("Link an environment")) }}
       />
       <SettingsStack.Screen
         name="AddEnvironment"

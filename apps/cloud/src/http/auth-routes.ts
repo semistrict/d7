@@ -6,14 +6,13 @@ import {
   userRegistryStub,
   type AppEnv,
 } from "../env.ts";
-import { evaluateForgeAccess } from "../lib/access-policy.ts";
 import { ensureDefaultCloudMachine, handleLocalBrowserAuth, machineStub } from "./machines.ts";
-import { renderForgeLoginPage, renderWaitlistPage } from "../lib/auth-pages.tsx";
 import { fromOwnPage, sanitizeReturnTo } from "../lib/auth-request.ts";
 import { generatePkcePair, randomToken, timingSafeStringEqual } from "../lib/crypto.ts";
 import {
   createForgeProvider,
   enterForgeOrg,
+  resolveUserForgeAccess,
   syncOrgDirectoryFromForge,
   syncUserForgeOrgs,
   type ForgeTeam,
@@ -150,12 +149,13 @@ export async function handleAuthRoutes(
     return params.toString();
   };
 
-  const loginPage = (
+  const loginPage = async (
     error: string | null,
     status = 200,
     cookies: ReadonlyArray<string> = [],
     overrides?: { readonly returnTo?: string; readonly requestedOrgSlug?: string | null },
-  ): Response => {
+  ): Promise<Response> => {
+    const { renderForgeLoginPage } = await import("../lib/auth-pages.tsx");
     const effectiveReturnTo = overrides?.returnTo
       ? sanitizeReturnTo(overrides.returnTo, url.origin)
       : returnTo;
@@ -280,13 +280,10 @@ export async function handleAuthRoutes(
         codeVerifier: storedState.codeVerifier,
       });
       const user = await forge.getCurrentUser(tokens.accessToken);
-      const waitlistEntry = await userRegistryStub(env)
-        .getWaitlistEntry(user.userId)
-        .catch(() => null);
-      const accessDecision = evaluateForgeAccess(env, {
+      const accessDecision = await resolveUserForgeAccess(env, {
+        userId: user.userId,
         login: user.login,
         verifiedEmails: user.verifiedEmails,
-        waitlistApproved: waitlistEntry?.status === "approved",
       });
       if (!accessDecision.allowed) {
         await userRegistryStub(env)
@@ -299,6 +296,7 @@ export async function handleAuthRoutes(
             avatarUrl: user.avatarUrl,
           })
           .catch(() => {});
+        const { renderWaitlistPage } = await import("../lib/auth-pages.tsx");
         return withCookies(
           renderWaitlistPage({
             providerName: forge.displayName,

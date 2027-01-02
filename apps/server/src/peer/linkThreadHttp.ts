@@ -9,10 +9,10 @@ import {
   PEER_LINK_THREAD_ITEM_ROUTE,
   PEER_LINK_THREAD_STREAM_ROUTE,
 } from "@t3tools/contracts/peerLink";
-import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -20,12 +20,10 @@ import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 
-import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import { eventStreamResponse } from "../eventStreamResponse.ts";
-import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
-import * as ServerSettings from "../serverSettings.ts";
 import { subscribeOrchestrationV2Thread } from "../ws.ts";
+import * as DockyardPeerAuth from "./DockyardPeerAuth.ts";
 import { linkedSnapshotHash } from "./linkedSnapshotHash.ts";
 
 /** How soon an open stream ends after its link is revoked here. */
@@ -43,22 +41,17 @@ const refusal = (status: number, error: string) =>
   HttpServerResponse.jsonUnsafe({ error }, { status, headers: NO_STORE });
 
 /**
- * Admits a peer link's session, as `/mcp` does: no browser origin, the link's own bearer, and no
- * managed policy turning links off here. Every access level may read, as each reads through `/mcp`.
+ * Admits a peer request forwarded through Dockyard 7 Cloud: no browser origin, verified
+ * process-local loopback secret, and inbound peer access enabled.
  */
 const admitLink = Effect.gen(function* () {
   const request = yield* HttpServerRequest.HttpServerRequest;
   if (request.headers.origin !== undefined) return refusal(403, "origin_not_allowed");
-  const auth = yield* EnvironmentAuth.EnvironmentAuth;
-  const settings = yield* ServerSettings.ServerSettingsService;
-  // Verifying renews the link's session, as each `/mcp` call does.
-  const verify = auth.authenticateMcpClient(request).pipe(Effect.option);
-  const client = yield* verify;
-  if (client._tag === "None") return refusal(401, "unauthorized");
-  if (!client.value.peerLink) return refusal(403, "not_a_link_session");
-  if (settings.managedPolicy?.limits?.linkedEnvironments === false) {
-    return refusal(403, "linked_environments_off");
-  }
+  const peerAuth = yield* Effect.serviceOption(DockyardPeerAuth.DockyardPeerAuth);
+  if (Option.isNone(peerAuth)) return refusal(401, "unauthorized");
+  const result = yield* peerAuth.value.authenticate(request);
+  if (result.kind === "invalid") return refusal(401, "unauthorized");
+  if (result.kind === "disabled") return refusal(403, "linked_environments_off");
   const params = new URLSearchParams(request.url.split("?", 2)[1] ?? "");
   const threadId = params.get("thread");
   if (!threadId) return refusal(400, "invalid_request");
@@ -71,28 +64,15 @@ const admitLink = Effect.gen(function* () {
   return {
     threadId: shell.value.id,
     params,
-    linkExpiresAt: client.value.linkExpiresAt,
-    /** Completes once the link's session no longer admits it. */
-    revoked: verify.pipe(
+    /** Completes if inbound peer access is switched off while the stream is open. */
+    revoked: peerAuth.value.effectiveAccess.pipe(
       Effect.repeat({
         schedule: Schedule.spaced(ACCESS_RECHECK_INTERVAL),
-        until: (current) => current._tag === "None",
+        until: (access) => access === "off",
       }),
     ),
   };
 });
-
-const withLinkExpiry = (
-  response: HttpServerResponse.HttpServerResponse,
-  linkExpiresAt: DateTime.Utc | undefined,
-) =>
-  linkExpiresAt === undefined
-    ? response
-    : HttpServerResponse.setHeader(
-        response,
-        McpInvocationContext.LINK_EXPIRES_AT_HEADER,
-        DateTime.formatIso(linkExpiresAt),
-      );
 
 // The owner's thread subscription with a bounded snapshot: the same items, in the same order.
 const streamRoute = HttpRouter.add(
@@ -114,25 +94,22 @@ const streamRoute = HttpRouter.add(
         : {}),
     }).pipe(Effect.option);
     if (items._tag === "None") return refusal(500, "thread_read_failed");
-    return withLinkExpiry(
-      eventStreamResponse(
-        items.value.pipe(
-          // A failed read closes the response; the linking environment reports it and reconnects.
-          Stream.catchCause(() => Stream.empty),
-          Stream.interruptWhen(admitted.revoked),
-        ),
-        (item) => {
-          if (!ifSnapshotMatches || item.kind !== "snapshot") return encodeStreamItem(item);
-          // Compare after the owner's normal projection, compaction and delta seeding.
-          return encodeStreamItem(item).pipe(
-            Effect.filterOrElse(
-              (json) => linkedSnapshotHash(json) !== ifSnapshotMatches,
-              () => encodeStreamItem({ kind: "synchronized" }),
-            ),
-          );
-        },
+    return eventStreamResponse(
+      items.value.pipe(
+        // A failed read closes the response; the linking environment reports it and reconnects.
+        Stream.catchCause(() => Stream.empty),
+        Stream.interruptWhen(admitted.revoked),
       ),
-      admitted.linkExpiresAt,
+      (item) => {
+        if (!ifSnapshotMatches || item.kind !== "snapshot") return encodeStreamItem(item);
+        // Compare after the owner's normal projection, compaction and delta seeding.
+        return encodeStreamItem(item).pipe(
+          Effect.filterOrElse(
+            (json) => linkedSnapshotHash(json) !== ifSnapshotMatches,
+            () => encodeStreamItem({ kind: "synchronized" }),
+          ),
+        );
+      },
     );
   }),
 );
@@ -153,10 +130,7 @@ const historyRoute = HttpRouter.add(
       Effect.option,
     );
     if (body._tag === "None") return refusal(500, "thread_read_failed");
-    return withLinkExpiry(
-      HttpServerResponse.jsonUnsafe(body.value, { headers: NO_STORE }),
-      admitted.linkExpiresAt,
-    );
+    return HttpServerResponse.jsonUnsafe(body.value, { headers: NO_STORE });
   }),
 );
 
@@ -173,10 +147,7 @@ const itemRoute = HttpRouter.add(
       .getTurnItem({ threadId: admitted.threadId, itemId: TurnItemId.make(itemId) })
       .pipe(Effect.flatMap(encodeItem), Effect.option);
     if (body._tag === "None") return refusal(500, "thread_read_failed");
-    return withLinkExpiry(
-      HttpServerResponse.jsonUnsafe(body.value, { headers: NO_STORE }),
-      admitted.linkExpiresAt,
-    );
+    return HttpServerResponse.jsonUnsafe(body.value, { headers: NO_STORE });
   }),
 );
 
