@@ -1,3 +1,10 @@
+import {
+  CLOUD_REVIEW_FINDING_KINDS_HEADER,
+  CloudReviewDetail,
+  CloudReviewFinding,
+  CloudReview,
+} from "@t3tools/contracts/cloudReviews";
+import * as Schema from "effect/Schema";
 import { describe, expect, it, vi } from "vite-plus/test";
 import type { AppEnv } from "../env.ts";
 import { handleDockyardRoutes } from "../http/dockyard-routes.ts";
@@ -929,5 +936,82 @@ describe("Dockyard 7 Cloud reviews", () => {
       new TextEncoder().encode(httpCreateData.review.userGuidance ?? "").byteLength,
     ).toBeLessThanOrEqual(32 * 1024);
     expect(httpCreateData.review.userGuidance).toContain("t3_thread_read");
+
+    // 3. Legacy T3 server (machine-proxy without X-D7-Review-Finding-Kinds) receives shortcut
+    //    findings without the unsupported literal so closed PR #92 decoders still decode list & detail.
+    const LegacyFinding = Schema.Struct({
+      ...CloudReviewFinding.fields,
+      kind: Schema.optionalKey(Schema.Literals(["code", "deviation"])),
+    });
+    const LegacyReview = Schema.Struct({
+      ...CloudReview.fields,
+      findings: Schema.Array(LegacyFinding),
+    });
+    const LegacyDetail = Schema.Struct({
+      ...CloudReviewDetail.fields,
+      findings: Schema.Array(LegacyFinding),
+    });
+    const decodeLegacyList = Schema.decodeUnknownSync(
+      Schema.fromJsonString(Schema.Struct({ reviews: Schema.Array(LegacyReview) })),
+    );
+    const decodeLegacyDetail = Schema.decodeUnknownSync(
+      Schema.fromJsonString(Schema.Struct({ review: LegacyDetail })),
+    );
+
+    const legacyMachineSession = makeSession("gh_org_reviews", "u_alice", "alice");
+    const legacyListRes = await handleDockyardRoutes(
+      new Request("https://acme.d7.example/api/dockyard/reviews"),
+      env,
+      legacyMachineSession,
+    );
+    expect(legacyListRes?.status).toBe(200);
+    const decodedLegacyList = decodeLegacyList(await legacyListRes!.text());
+    const legacyListed = decodedLegacyList.reviews.find((r) => r.id === reviewId);
+    expect(legacyListed?.findings).toHaveLength(4);
+    expect(legacyListed?.findings.find((f) => f.id === 2)?.kind).toBe("deviation");
+    expect(legacyListed?.findings.find((f) => f.id === 3)?.kind).toBeUndefined();
+    expect(legacyListed?.counts.important).toBe(3);
+
+    const legacyDetailRes = await handleDockyardRoutes(
+      new Request(`https://acme.d7.example/api/dockyard/reviews/${reviewId}`),
+      env,
+      legacyMachineSession,
+    );
+    expect(legacyDetailRes?.status).toBe(200);
+    const decodedLegacyDetail = decodeLegacyDetail(await legacyDetailRes!.text());
+    expect(decodedLegacyDetail.review.findings.find((f) => f.id === 2)?.kind).toBe("deviation");
+    expect(decodedLegacyDetail.review.findings.find((f) => f.id === 3)?.kind).toBeUndefined();
+
+    // Updated T3 server declaring X-D7-Review-Finding-Kinds receives kind: "shortcut" intact
+    const modernListRes = await handleDockyardRoutes(
+      new Request("https://acme.d7.example/api/dockyard/reviews", {
+        headers: { [CLOUD_REVIEW_FINDING_KINDS_HEADER]: "code,deviation,shortcut" },
+      }),
+      env,
+      legacyMachineSession,
+    );
+    expect(modernListRes?.status).toBe(200);
+    const modernListData = (await modernListRes!.json()) as {
+      reviews: Array<{ id: string; findings: Array<{ id: number; kind?: string }> }>;
+    };
+    expect(
+      modernListData.reviews.find((r) => r.id === reviewId)?.findings.find((f) => f.id === 3)?.kind,
+    ).toBe("shortcut");
+
+    // Browser session also receives kind: "shortcut" without needing the header
+    const browserSession: CloudSession = {
+      ...legacyMachineSession,
+      sessionMethod: "browser-session-cookie",
+    };
+    const browserDetailRes = await handleDockyardRoutes(
+      new Request(`https://acme.d7.example/api/dockyard/reviews/${reviewId}`),
+      env,
+      browserSession,
+    );
+    expect(browserDetailRes?.status).toBe(200);
+    const browserDetailData = (await browserDetailRes!.json()) as {
+      review: { findings: Array<{ id: number; kind?: string }> };
+    };
+    expect(browserDetailData.review.findings.find((f) => f.id === 3)?.kind).toBe("shortcut");
   });
 });

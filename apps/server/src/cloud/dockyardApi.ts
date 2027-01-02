@@ -102,6 +102,7 @@ export const makeDockyardApi = Effect.gen(function* () {
     method: DockyardMethod,
     pathnameAndQuery: string,
     body?: unknown,
+    extraHeaders?: Readonly<Record<string, string>>,
   ) {
     const creds = yield* credentials;
     if (creds === null) {
@@ -119,6 +120,7 @@ export const makeDockyardApi = Effect.gen(function* () {
         "X-D7-Environment-Id": creds.environmentId,
         ...(threadId ? { "X-D7-Thread-Id": threadId } : {}),
         ...(localProjectId ? { "X-D7-Local-Project-Id": localProjectId } : {}),
+        ...extraHeaders,
         Origin: creds.origin,
         Accept: "application/json",
       }),
