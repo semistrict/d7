@@ -1544,12 +1544,13 @@ describe("CloudMachineDO", () => {
     );
     const nextAfterFailure = await runDueCloudScheduledTasks({
       sql: state.storage.sql as never,
-      runtime: {
-        runPromise: async () => {
-          throw new Error("simulated dispatch failure");
+      rpcCtx: {
+        runtime: {
+          runPromise: async () => {
+            throw new Error("simulated dispatch failure");
+          },
         },
       } as never,
-      rpcCtx: {} as never,
       nowMs: pastTs,
     });
     expect(nextAfterFailure).not.toBeNull();
@@ -2376,6 +2377,21 @@ describe("CloudMachineDO", () => {
           threadId,
           title: threadId,
         });
+      // Its scripts run as commands, so changing them needs more than sending messages does.
+      const ownerAttachment = attachment;
+      attachment = { ...(attachment as object), grantedScopes: ["orchestration:operate"] };
+      const changed = (id: string, changes: object) =>
+        rpcCall(id, WS_METHODS.projectsMutate, {
+          ...project,
+          type: "project.update",
+          commandId: `cmd-${id}`,
+          ...changes,
+        });
+      expect((await changed("title", { title: "Dockyard" }))?._tag).toBe("Success");
+      expect(JSON.stringify(await changed("scripts", { scripts: [] }))).toContain(
+        "Insufficient scope",
+      );
+      attachment = ownerAttachment;
       await createThread("thread-seen");
       const { snapshotSequence } = await readShell();
       await createThread("thread-new");
