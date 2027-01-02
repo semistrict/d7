@@ -222,16 +222,3 @@ const make = Effect.gen(function* () {
 });
 
 export const layer = Layer.effect(CloudReviewGuides, make);
-
-export const layerNoop = Layer.succeed(
-  CloudReviewGuides,
-  CloudReviewGuides.of({
-    isLinked: Effect.succeed(false),
-    get: Effect.fn("CloudReviewGuides.get")(() =>
-      Effect.fail(new CloudReviewGuideError({ reason: "unavailable" })),
-    ),
-    put: Effect.fn("CloudReviewGuides.put")(() =>
-      Effect.fail(new CloudReviewGuideError({ reason: "unavailable" })),
-    ),
-  }),
-);
