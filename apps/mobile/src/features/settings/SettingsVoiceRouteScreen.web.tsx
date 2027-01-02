@@ -73,7 +73,7 @@ export function SettingsVoiceRouteScreen() {
         </SettingsSection>
         <SettingsSection
           title={gt`Cloud transcription`}
-          footer={gt`Voice dictation runs on Dockyard 7 using OpenAI. On models that support audio, use the waveform button in the composer to attach a raw recording directly.`}
+          footer={gt`Voice dictation runs on Dockyard 7 using OpenAI.`}
         >
           <VoiceStatusRow
             label={gt`Dockyard 7`}
@@ -87,7 +87,7 @@ export function SettingsVoiceRouteScreen() {
             title={gt`Microphone access`}
             footer={
               permission === "ask"
-                ? gt`Allow microphone access in your browser to dictate or record audio.`
+                ? gt`Allow microphone access in your browser to use voice dictation.`
                 : gt`Microphone access is blocked in your browser site settings.`
             }
           >

@@ -1,4 +1,4 @@
-const TARGET_RATE = 16_000;
+const DEFAULT_TARGET_RATE = 16_000;
 const FIR_TAPS = 63;
 // Power-of-2 ring buffer lets the FIR inner loop mask with `& 63` instead of integer `%`.
 const HISTORY_SIZE = 64;
@@ -22,17 +22,17 @@ export class PcmResampler {
   private readonly ratio: number;
   private readonly passthrough: boolean;
 
-  constructor(sampleRate: number) {
-    if (!(sampleRate > 0)) throw new Error("Invalid microphone sample rate.");
-    this.ratio = sampleRate / TARGET_RATE;
-    this.passthrough = sampleRate === TARGET_RATE;
+  constructor(sampleRate: number, targetRate = DEFAULT_TARGET_RATE) {
+    if (!(sampleRate > 0) || !(targetRate > 0)) throw new Error("Invalid microphone sample rate.");
+    this.ratio = sampleRate / targetRate;
+    this.passthrough = sampleRate === targetRate;
     if (this.ratio < 1) this.phase = 1;
-    const downsampling = sampleRate > TARGET_RATE;
+    const downsampling = sampleRate > targetRate;
     this.history = new Float32Array(downsampling ? HISTORY_SIZE : 1);
     this.phases = new Float32Array(downsampling ? (PHASES + 1) * HISTORY_SIZE : 0);
     if (!downsampling) return;
     const middle = (FIR_TAPS - 1) / 2;
-    const cutoff = 7_200 / sampleRate;
+    const cutoff = (0.45 * targetRate) / sampleRate;
     for (let phase = 0; phase <= PHASES; phase++) {
       const row = phase * HISTORY_SIZE;
       let sum = 0;

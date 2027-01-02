@@ -1393,18 +1393,13 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                   state={voiceInput.state}
                   statusLabel={voicePresentation.statusLabel}
                   rawAudio={
-                    Platform.OS === "web"
-                      ? voiceInput.rawAudio
-                      : acceptsAudio && rawAudioEnabled === true
+                    Platform.OS === "web" ? false : acceptsAudio && rawAudioEnabled === true
                   }
                   isAvailable={voiceInput.isAvailable}
-                  canTranscribe={voiceInput.isAvailable}
-                  canRecordAudio={Platform.OS === "web" ? acceptsAudio : false}
                   disabled={isSubmissionLocked}
                   onStart={
                     Platform.OS === "web" ? () => voiceInput.start("transcribe") : startVoiceInput
                   }
-                  onStartAudio={Platform.OS === "web" ? () => voiceInput.start("audio") : undefined}
                   onStop={voiceInput.stop}
                   onCancel={voiceInput.cancel}
                 />

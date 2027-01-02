@@ -13,7 +13,7 @@ import { PcmResampler } from "./pcmResampler.ts";
 /** A track can mute briefly while renegotiating and still recover with the take intact. */
 const MUTE_GRACE_MS = 1_000;
 const SOUND_THRESHOLD = 1 / 32_768;
-const TARGET_SAMPLE_RATE = 16_000;
+const DEFAULT_TARGET_SAMPLE_RATE = 16_000;
 
 const PCM_WORKLET_PROCESSOR_NAME = "d7-voice-pcm-capture";
 
@@ -146,13 +146,16 @@ export interface BrowserVoiceRecorder extends VoiceRecorder {
 }
 
 export function createBrowserVoiceRecorder(input: {
+  readonly sampleRate?: number | undefined;
   readonly getMicrophoneId?: (() => string | Promise<string>) | undefined;
   readonly openMicrophone?:
     | ((microphoneId: string, signal?: AbortSignal) => Promise<MediaStream>)
     | undefined;
+  readonly onPcmChunk?: ((samples: Float32Array) => void) | undefined;
   readonly onLevel: (level: number) => void;
   readonly onError: (failure: VoiceInputFailure) => void;
 }): BrowserVoiceRecorder {
+  const targetSampleRate = input.sampleRate ?? DEFAULT_TARGET_SAMPLE_RATE;
   let stream: MediaStream | undefined;
   let audioContext: AudioContext | undefined;
   let primedContext: AudioContext | undefined;
@@ -179,8 +182,10 @@ export function createBrowserVoiceRecorder(input: {
     if (!resampler) return;
     resampler.pushInto(mono, (out, count) => {
       if (count <= 0) return;
-      resampledChunks.push(out.slice(0, count));
+      const chunk = out.slice(0, count);
+      resampledChunks.push(chunk);
       resampledSamples += count;
+      input.onPcmChunk?.(chunk);
     });
   };
 
@@ -231,6 +236,7 @@ export function createBrowserVoiceRecorder(input: {
       if (tail.length > 0) {
         resampledChunks.push(tail);
         resampledSamples += tail.length;
+        input.onPcmChunk?.(tail);
       }
     }
     if (resampledSamples === 0) return null;
@@ -241,8 +247,8 @@ export function createBrowserVoiceRecorder(input: {
       offset += chunk.length;
     }
     const s16le = encodeSpeechPcm16(merged);
-    const wav = encodeSpeechWav({ s16le });
-    const durationMillis = Math.max(1, Math.round((resampledSamples / TARGET_SAMPLE_RATE) * 1_000));
+    const wav = encodeSpeechWav({ s16le, sampleRate: targetSampleRate });
+    const durationMillis = Math.max(1, Math.round((resampledSamples / targetSampleRate) * 1_000));
     return { wav, durationMillis };
   };
 
@@ -384,7 +390,7 @@ export function createBrowserVoiceRecorder(input: {
           if (track.readyState === "ended") onTrackSilenced();
         }
 
-        resampler = new PcmResampler(context.sampleRate);
+        resampler = new PcmResampler(context.sampleRate, targetSampleRate);
         const source = context.createMediaStreamSource(captured);
 
         let workletReady = false;

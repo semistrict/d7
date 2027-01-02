@@ -1045,8 +1045,8 @@ export function VoiceSettingsPanel() {
             destination.checking
               ? gt`Checking Dockyard 7 voice transcription…`
               : destination.available
-                ? gt`Voice dictation runs on Dockyard 7 using OpenAI. On models that accept audio, use the composer audio button to attach a raw recording directly.`
-                : gt`Sign in to Dockyard 7 to enable cloud voice dictation. Direct raw audio recording still works on models that accept audio.`
+                ? gt`Voice dictation runs on Dockyard 7 using OpenAI.`
+                : gt`Sign in to Dockyard 7 to enable cloud voice dictation.`
           }
           control={
             <div className="flex items-center gap-2">
