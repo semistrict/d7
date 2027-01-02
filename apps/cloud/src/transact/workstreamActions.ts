@@ -450,13 +450,13 @@ export const workstreamActions = {
     run: async ({ workstreamId, action: change, ...filter }, context) => {
       const thread = context.thread();
       const adding = change === "add";
-      if (!adding && Object.values(filter).some((value) => value !== undefined)) {
-        throw refusal(400, "Pass only workstreamId to remove a watch.");
+      if (!adding && filter.events !== undefined) {
+        throw refusal(400, "Pass workstreamId and optionally threadIds to remove a watch.");
       }
-      const parsed = adding ? parseWorkstreamWatchFilter(defined(filter)) : undefined;
-      if (parsed && !parsed.ok) throw refusal(400, parsed.error);
+      const parsed = parseWorkstreamWatchFilter(defined(filter));
+      if (!parsed.ok) throw refusal(400, parsed.error);
       const result = found(
-        await context.org.setWorkstreamWatch(workstreamId, thread, adding, parsed?.filter),
+        await context.org.setWorkstreamWatch(workstreamId, thread, adding, parsed.filter),
         "Active workstream",
       );
       context.watchesChanged();

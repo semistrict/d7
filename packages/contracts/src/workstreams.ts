@@ -592,9 +592,19 @@ export function parseWorkstreamWatchHoldSummary(
 
 export function workstreamSelection(hold: ThreadHold) {
   const watch = parseWorkstreamWatchHoldId(hold.id);
-  return watch && !hold.launchOnly
-    ? [{ source: "workstream" as const, workstreamId: watch.workstreamId, summary: hold.summary }]
-    : [];
+  if (!watch) return [];
+  return [
+    {
+      source: "workstream" as const,
+      workstreamId: watch.workstreamId,
+      summary: hold.summary,
+      ...(hold.launchOnly && {
+        launchOnly: true,
+        threadIds: hold.threads?.map(({ threadId }) => threadId),
+        stop: "Use workstream.unwatch({ threadIds }) in d7_transact.",
+      }),
+    },
+  ];
 }
 
 export function buildWorkstreamWatchHold(input: {
