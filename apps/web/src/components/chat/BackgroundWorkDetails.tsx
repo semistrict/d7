@@ -46,6 +46,7 @@ import {
   useWorkstreamById,
   useWorkstreamDetail,
 } from "../cloud/multiplayer/multiplayerLiveStore";
+import { ThreadLink, WorkstreamLink } from "../entityLinks/EntityLink";
 import { InlineButton } from "../ui/button";
 import { BackgroundWorkStatus } from "./AgentElapsed";
 import { CommandOutputPanel, useCommandOutputStreaming } from "./CommandOutputPanel";
@@ -197,7 +198,7 @@ function PendingSubagentRow({
   )?.source;
   const status = child?.activityRunStatus ?? child?.status ?? null;
   const displayTitle = formatSubagentDisplayTitle(title);
-  return (
+  const control = (
     <ThreadDetailsControl
       part="backgroundAgent"
       {...(childThreadId
@@ -218,6 +219,15 @@ function PendingSubagentRow({
         </span>
       )}
     </ThreadDetailsControl>
+  );
+  if (!childThreadId) return control;
+  return (
+    <ThreadLink
+      environmentId={environmentId}
+      threadId={childThreadId}
+      title={displayTitle}
+      render={control}
+    />
   );
 }
 
@@ -248,7 +258,7 @@ function WatchedThreadRow({
     ? null
     : (watchedThreadStatusSummary(shell, m) ?? fallbackStatus ?? null);
   const canOpen = !isPrivate && environmentId !== null;
-  return (
+  const control = (
     <ThreadDetailsControl
       part="backgroundAgent"
       {...(canOpen
@@ -286,6 +296,15 @@ function WatchedThreadRow({
         </span>
       ) : null}
     </ThreadDetailsControl>
+  );
+  if (!canOpen) return control;
+  return (
+    <ThreadLink
+      environmentId={environmentId}
+      threadId={watchedThreadId}
+      title={title}
+      render={control}
+    />
   );
 }
 
@@ -399,15 +418,20 @@ function WatchedWorkstreamSection({
           ·
         </span>
         {onOpenWorkstream ? (
-          <InlineButton
-            tone="muted"
-            className="min-w-0"
-            onClick={() => onOpenWorkstream(workstreamId)}
+          <WorkstreamLink
+            workstreamId={workstreamId}
+            render={
+              <InlineButton
+                tone="muted"
+                className="min-w-0"
+                onClick={() => onOpenWorkstream(workstreamId)}
+              />
+            }
           >
             <span dir={textDirection(workstreamTitle)} className="min-w-0 truncate">
               {workstreamTitle}
             </span>
-          </InlineButton>
+          </WorkstreamLink>
         ) : (
           <span dir={textDirection(workstreamTitle)} className="min-w-0 truncate">
             {workstreamTitle}

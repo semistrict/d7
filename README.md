@@ -27,6 +27,50 @@ T3 Code runs the coding agents on your machine and gives them one fast interface
 
 Use your existing agent subscription or API key. T3 Code is free and open source.
 
+## Differences from upstream T3 Code
+
+This repository is **Dockyard 7** (`semistrict/d7`), an unofficial fork of upstream [T3 Code](https://github.com/pingdotgg/t3code) that merges upstream `main` regularly. The major differences from upstream are:
+
+### Branding, state, and releases
+
+- **Separate app identity and data directory:** Ships as **Dockyard 7** (`com.semistrict.dockyard7`) with the `d7` CLI launcher and `~/.d7` state directory (instead of `t3` and `~/.t3`), so it can run alongside an upstream T3 Code install.
+- **One-time migration from T3 Code:** Imports local V2 threads and attachments from `~/.t3/userdata` into `~/.d7/userdata` with automatic database backups ([Move local threads from T3 Code](./docs/user/move-from-t3.md)).
+- **Independent nightly releases:** Publishes daily macOS arm64 and Linux (`x64`, `arm64`) prereleases from `semistrict/d7` via `.github/workflows/desktop-nightly.yml`, and fetches server updates from Dockyard 7 releases ([Dockyard 7 nightlies](./docs/operations/03_release.md#dockyard-7-nightlies)).
+
+### Dockyard 7 Cloud, multiplayer, and cloud machines
+
+- **Cloudflare Workers control plane and relay (`apps/cloud`):** Adds a hosted multi-org shell (`<org>.d7.semistrict.com`) built on Durable Objects with GitHub and GitLab OAuth sign-in, waitlist/domain access policies, cross-org account preference sync, offline thread snapshots, and outbound WebSocket machine relays ([apps/cloud/AGENTS.md](./apps/cloud/AGENTS.md)).
+- **Automatic account-based peer linking:** Replaces manual P2P URL/pairing-code environment links with automatic discovery and tunneling between environments signed into the same Dockyard 7 account, governed by per-machine `cloudPeerAccess` ([Peer links](./docs/internals/05_remote.md#peer-links)).
+- **Multiplayer threads and cross-user forking:** Supports sharing threads with teammates in an organization, `@mentions` with a mentions inbox, queued web prompts when a machine is offline, and forking a teammate's shared thread into a private thread on your own computer ([Fork a teammate's thread](./docs/user/thread-sidebar.md#fork-a-teammates-thread)).
+- **Cloud-hosted environments (`apps/cloud-vm`, `apps/cloud-pi`):** Runs threads natively in Durable Objects backed by a Linux VM with git, direct GitHub HTTPS cloning, a 32 GB CladeFS-backed persistent disk, and Pi, without needing a local machine online.
+
+### Workstreams, reviews, memories, and transactional cloud tools
+
+- **Workstreams:** Groups related threads, prioritized/ordered tasks (with blockers, tags, and follow-up task suggestions), checks, notes, and pull requests across people and machines, with optional workstream coordinators, live thread status overviews and recaps, inline PR review panels, and `@workstream` mentions ([Workstreams](./docs/user/workstreams.md)).
+- **Native Dockyard 7 code reviews:** Stores project- and PR-scoped code reviews in D7 Cloud with structured request/start/report/finish/triage workflows, interactive finding feedback, and configurable default reviewer settings.
+- **Shared memories and cloud projects:** Syncs organization-, project-, and user-scoped memories and cloud project metadata in D7 Cloud, surfaced in Settings and agent context.
+- **Single transactional cloud tool (`d7_transact`):** Exposes all Dockyard 7 Cloud state (workstreams, tasks, reviews, memories, projects, and members) through one transactional JavaScript tool executed in a dynamic Worker against the organization's Durable Object, so new cloud methods ship without requiring a desktop release ([Dockyard 7 connection](./docs/internals/05_remote.md#dockyard-7-connection)).
+
+### Agent orchestration, watching, terminals, and hooks
+
+- **Unified watching (`d7_select`):** Consolidates pull request, thread, workstream, background command, Hotbed command, and MCP Event watches into one tool, syncing active watches as durable thread holds with detailed watch cards across clients.
+- **Cross-thread questions:** Lets a thread ask another thread (including on another machine on the same account, queuing if offline) and automatically resume when answered or dismissed ([Questions between threads](./docs/user/subagents.md#questions-between-threads)).
+- **Autonomous user questions and idle guidance:** `ask_user_question` times out after 3 minutes of inactivity so an agent can record a reversible assumption (`record_question_assumption`) and keep going or keep the question open (`keep_question_open`). Optional idle guidance nudges threads that stop without open PRs, active work, or open questions, and supports queued next-turn messages.
+- **Agent terminal control:** Lets agents open, split, write to, read from, clear, and close the thread's terminals, and reports back when you click **Run in terminal** on a code block ([Let an agent use your terminals](./docs/user/terminal.md#let-an-agent-use-your-terminals)).
+- **MCP tool hooks and event subscriptions:** Adds `SessionStart`, `TurnStart`, and `SessionEnd` MCP tool hooks alongside `mcpServers`, plus polling subscriptions via the MCP Events extension ([MCP tool hooks](./docs/user/tools.md#mcp-tool-hooks), [Subscribe to MCP events](./docs/user/tools.md#subscribe-to-mcp-events)).
+
+### UI, side panels, voice, and preview tooling
+
+- **Side panels:** Embeds interactive web pages beside a thread—hosted in [Flamingo](https://flamingo.semistrict.com) (with Dockyard 7 as identity issuer) or served locally from your machine (`t3.json` `sidePanels`)—that register agent tools via `document.modelContext.registerTool` and suggest prompts ([Side panels](./docs/user/side-panels.md)).
+- **Live Voice Orb:** Adds a real-time conversational voice mode (OpenAI Realtime via worker-proxied credentials and Gemini Live, plus a floating desktop orb overlay) that can summarize workstreams and orchestrate threads by voice.
+- **Preview annotations and custom frontend workflow:** Adds element/region picking and voice/text annotations inside the built-in browser preview ([Browser](./docs/user/browser.md)), plus `vp run dev:ui` and `vp run build:ui` for hot-reloading and testing custom UI builds directly inside the desktop app ([Preview UI changes in Dockyard 7](./docs/operations/00_development.md#preview-ui-changes-in-dockyard-7)).
+- **Unified rich text and entity chips:** Renders UI text outside conversations through a shared Markdown/chip renderer (`RichText`) so mentions and links to threads, workstreams, tasks, reviews, questions, memories, issues, and PRs render consistently with hover previews ([Text](./docs/internals/10_web-ui.md#text)).
+
+### Hotbed and in-browser Linux (`d7mini`)
+
+- **Hotbed integration:** Manages per-thread Hotbed sessions automatically, shows an inline Hotbed command progress panel with embedded browser views, and supports revocable D7 workspace grants ([Hotbed sessions](./docs/user/project-settings.md#hotbed-sessions)).
+- **`d7mini` (`apps/d7mini`):** Runs the Dockyard 7 server on Linux inside a browser tab via `unkernel`/`rekernel` and a Cloudflare Worker network relay, serving the standard `apps/web` client ([d7mini](./docs/operations/06_d7mini.md)).
+
 ## Install
 
 ### Desktop app

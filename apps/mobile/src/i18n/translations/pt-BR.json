@@ -3998,6 +3998,8 @@
   "7854883064210044": ["PR #", { "i": 1, "v": "v" }],
   "785ab3baf50c6767": ["Revogar esta sessão em ", ["environment"], "?"],
   "786049ff32ad6d3f": "important",
+  "5893ea7ed495ef26": "desvio",
+  "5abee8f635bd58e6": "desvios",
   "7862e9408c2e2094": "O relay rejeitou a solicitação de conexão do ambiente.",
   "7869c8cfc8bfe524": ["A sessão do ", ["product"], " não está disponível."],
   "786ba7fdc0d8c3cb": "Toque duas vezes para abrir. Toque e segure para ver ações rápidas.",
@@ -4657,8 +4659,12 @@
   "8cd610fb84e1ef86": [["status", "select", { "completed": "Pull requests buscados", "declined": "Busca de pull requests recusada", "failed": "Falha ao buscar pull requests", "inProgress": "Buscando pull requests", "other": "Buscando pull requests", "stopped": "Busca de pull requests interrompida" }]],
   "8cd74f9ea1fb9909": "Hoje de manhã",
   "8cdd3205cb66be11": "Could not update review state.",
+  "f7f4e450f08c3d3d": "Desvios das orientações do usuário",
+  "5026e2f54e1f7a88": "Achados de código",
   "8cdd7f00d12998d9": "Expira em instantes",
   "8ce1e5e9400aac65": "Nit",
+  "6cc8761ff1c56ae6": "Desvio",
+  "702837a99c7757f5": "Código",
   "8cf08120081a2455": [
     [
       "term",

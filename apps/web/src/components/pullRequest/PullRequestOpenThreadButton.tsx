@@ -11,6 +11,7 @@ import type { MouseEvent, PointerEvent } from "react";
 
 import { cn } from "~/lib/utils";
 import { useQuietVisibleThreadShells } from "~/state/entities";
+import { ThreadLink } from "../entityLinks/EntityLink";
 import { Button } from "../ui/button";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
@@ -72,8 +73,10 @@ export function PullRequestOpenThreadButton({
     const match = matches[0]!;
     const label = gt`Open thread: ${{ title: match.title }}`;
     return (
-      <SharedTooltipTrigger
-        label={label}
+      <ThreadLink
+        environmentId={match.environmentId}
+        threadId={match.threadId}
+        title={match.title}
         render={
           <Button
             type="button"

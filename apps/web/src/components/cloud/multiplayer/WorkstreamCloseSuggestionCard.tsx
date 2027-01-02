@@ -1,5 +1,5 @@
 import { formatWorkstreamMarkdownLink } from "@t3tools/client-runtime/dockyard-references";
-import { Link } from "@tanstack/react-router";
+import { WorkstreamLink } from "../../entityLinks/EntityLink";
 import {
   isClosedWorkstreamStatus,
   isWorkstreamTaskClosedStatus,
@@ -70,13 +70,12 @@ export function WorkstreamCloseSuggestionCard({
         icon={<CheckIcon className="size-3.5 text-icon-muted" aria-hidden />}
         label={
           <>
-            <Link
-              to="/workstreams/$workstreamId"
-              params={{ workstreamId: suggestion.workstreamId }}
+            <WorkstreamLink
+              workstreamId={suggestion.workstreamId}
               className="underline-offset-2 hover:underline"
             >
               {title}
-            </Link>
+            </WorkstreamLink>
             {" · "}
             <T>Workstream closed</T>
           </>
@@ -210,13 +209,12 @@ export function WorkstreamCloseSuggestionCard({
         <h3 className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">
           <T>
             Close workstream{" "}
-            <Link
-              to="/workstreams/$workstreamId"
-              params={{ workstreamId: suggestion.workstreamId }}
+            <WorkstreamLink
+              workstreamId={suggestion.workstreamId}
               className="underline-offset-2 hover:underline"
             >
               <Var>{title}</Var>
-            </Link>
+            </WorkstreamLink>
             ?
           </T>
         </h3>

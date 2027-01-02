@@ -219,6 +219,8 @@ const schema = defineSchema({
     snapshot_of: nullableText,
     title: v.string(),
     instructions: nullableText,
+    user_guidance: v.optional(nullableText),
+    user_guidance_truncated: v.optional(v.union(v.boolean(), v.null())),
     summary: nullableText,
     state: v.string(),
     model: nullableText,

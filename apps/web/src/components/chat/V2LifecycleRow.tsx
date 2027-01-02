@@ -88,7 +88,6 @@ import {
 } from "@t3tools/client-runtime/cloud-reviews";
 import { useCloudFindingFeedback } from "../../hooks/useCloudFindingFeedback";
 import { useSupportsCloudReviews, useThreadCloudReviews } from "../../hooks/useThreadCloudReviews";
-import { useOpenPrLink } from "../../lib/openPullRequestLink";
 import { CloudReviewInlineCard } from "./CloudReviewCard";
 import { useThreadPullRequestCandidates } from "./ThreadCloudReviewsPanel";
 import { Button, InlineButton } from "../ui/button";
@@ -820,7 +819,6 @@ function CloudReviewSubagentAttachmentInner({
     completedAtMs,
   });
   const candidates = useThreadPullRequestCandidates(parentRef.environmentId, parentRef.threadId);
-  const openPrLink = useOpenPrLink(parentRef);
   const findingFeedback = useCloudFindingFeedback(parentRef, { enabled: review !== null });
   if (review === null) return null;
   const pullRequest = matchCloudReviewToPullRequest(review, candidates);
@@ -828,10 +826,10 @@ function CloudReviewSubagentAttachmentInner({
     <CloudReviewInlineCard
       key={review.id}
       environmentId={parentRef.environmentId}
+      threadRef={parentRef}
       review={review}
       pullRequest={pullRequest}
       findingFeedback={findingFeedback}
-      onOpenPr={openPrLink}
       onMutated={refresh}
     />
   );

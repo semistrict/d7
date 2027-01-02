@@ -4295,6 +4295,8 @@
   "7854883064210044": ["PR #", { "i": 1, "v": "v" }],
   "785ab3baf50c6767": ["Unieważnić tę sesję w ", ["environment"], "?"],
   "786049ff32ad6d3f": "important",
+  "5893ea7ed495ef26": "odstępstwo",
+  "5abee8f635bd58e6": "odstępstwa",
   "7862e9408c2e2094": "Relay odrzucił żądanie połączenia środowiska.",
   "7869c8cfc8bfe524": ["Sesja ", ["product"], " jest niedostępna."],
   "786ba7fdc0d8c3cb": "Dotknij dwukrotnie, aby otworzyć. Dotknij i przytrzymaj, aby zobaczyć szybkie akcje.",
@@ -5012,8 +5014,12 @@
   ],
   "8cd74f9ea1fb9909": "Dziś rano",
   "8cdd3205cb66be11": "Could not update review state.",
+  "f7f4e450f08c3d3d": "Odstępstwa od wskazówek użytkownika",
+  "5026e2f54e1f7a88": "Uwagi do kodu",
   "8cdd7f00d12998d9": "Wygasa za chwilę",
   "8ce1e5e9400aac65": "Nit",
+  "6cc8761ff1c56ae6": "Odstępstwo",
+  "702837a99c7757f5": "Kod",
   "8cf08120081a2455": [
     [
       "term",

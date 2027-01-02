@@ -3639,6 +3639,8 @@
   "7854883064210044": ["PR #", { "i": 1, "v": "v" }],
   "785ab3baf50c6767": ["在 ", ["environment"], " 上撤销此会话？"],
   "786049ff32ad6d3f": "important",
+  "5893ea7ed495ef26": "处偏离",
+  "5abee8f635bd58e6": "处偏离",
   "7862e9408c2e2094": "中继拒绝了环境连接请求。",
   "7869c8cfc8bfe524": [["product"], " 登录状态不可用。"],
   "786ba7fdc0d8c3cb": "轻点两下以打开。长按以执行快捷操作。",
@@ -4264,8 +4266,12 @@
   "8cd610fb84e1ef86": [["status", "select", { "completed": "已搜索 PR", "declined": "已拒绝搜索 PR", "failed": "搜索 PR 失败", "inProgress": "正在搜索 PR", "other": "正在搜索 PR", "stopped": "已停止搜索 PR" }]],
   "8cd74f9ea1fb9909": "今天上午",
   "8cdd3205cb66be11": "Could not update review state.",
+  "f7f4e450f08c3d3d": "偏离用户要求",
+  "5026e2f54e1f7a88": "代码问题",
   "8cdd7f00d12998d9": "即将过期",
   "8ce1e5e9400aac65": "Nit",
+  "6cc8761ff1c56ae6": "偏离",
+  "702837a99c7757f5": "代码",
   "8cf08120081a2455": [
     [
       "term",
