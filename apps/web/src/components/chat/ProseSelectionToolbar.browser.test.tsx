@@ -217,7 +217,7 @@ describe("ProseSelectionToolbar", () => {
                   }
                 >
                   <div className="flex flex-col gap-3">
-                    <RichText text="ScrollableDialogPassage at the very top of the review." />
+                    <RichText text="**ScrollableDialogPassage** at the top of the review." />
                     <div style={{ height: 600 }} />
                     <RichText text="Bottom spacer content." />
                   </div>
@@ -230,8 +230,8 @@ describe("ProseSelectionToolbar", () => {
     }
 
     await using _screen = await render(<DialogScrollHarness />);
-    const topPassage = page.getByText("ScrollableDialogPassage at the very top of the review.");
-    await expect.element(topPassage).toBeVisible();
+    const topWord = page.getByText("ScrollableDialogPassage", { exact: true });
+    await expect.element(topWord).toBeVisible();
     await expect
       .poll(
         () =>
@@ -239,7 +239,8 @@ describe("ProseSelectionToolbar", () => {
           false,
       )
       .toBe(true);
-    await topPassage.dblClick();
+    await topWord.dblClick();
+    expect(window.getSelection()?.toString().trim()).toBe("ScrollableDialogPassage");
 
     const menu = page.getByRole("toolbar", { name: "Selection actions" });
     await expect.element(menu).toBeVisible();
