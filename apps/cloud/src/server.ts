@@ -4,6 +4,7 @@ import { integrationApi } from "./http/integration-api.ts";
 import { MachineDO } from "./durable-objects/machine-do.ts";
 import { OrgDO } from "./durable-objects/org-do.ts";
 import { OrgRegistryDO } from "./durable-objects/org-registry-do.ts";
+import { ThreadDO } from "./durable-objects/thread-do.ts";
 import { UserProfileDO } from "./durable-objects/user-profile-do.ts";
 import { UserRegistryDO } from "./durable-objects/user-registry-do.ts";
 import { orgStub, userProfileStub, type AppEnv } from "./env.ts";
@@ -41,6 +42,7 @@ export {
   MachineDO,
   OrgDO,
   OrgRegistryDO,
+  ThreadDO,
   UserProfileDO,
   UserRegistryDO,
 };

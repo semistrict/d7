@@ -214,6 +214,22 @@ export class HandoffGit extends Context.Service<
       },
       HandoffGitError
     >;
+    /** Whether `branch` exists locally or on `origin` for `repoRoot`. */
+    readonly hasBranch?: (repoRoot: string, branch: string) => Effect.Effect<boolean>;
+    /** Creates a clean worktree on `branch` (fetching from `origin` if available) for an offline handoff. */
+    readonly checkoutBranchWorktree?: (input: {
+      readonly repoRoot: string;
+      readonly worktreePath: string;
+      readonly handoffId: string;
+      readonly branch: string;
+    }) => Effect.Effect<
+      {
+        readonly worktreePath: string;
+        readonly branch: string;
+        readonly undo: Effect.Effect<void>;
+      },
+      HandoffGitError
+    >;
   }
 >()("t3/peer/handoff/HandoffGit") {}
 
@@ -2516,7 +2532,147 @@ const make = Effect.gen(function* () {
     );
   });
 
-  return HandoffGit.of({ canPack, pack, apply });
+  const hasBranch = Effect.fn("HandoffGit.hasBranch")(function* (repoRoot: string, branch: string) {
+    if (!branch || branch.startsWith("-") || CONTROL_CHARS.test(branch)) return false;
+    const localHead = yield* ok(repoRoot, [
+      "show-ref",
+      "--verify",
+      "--quiet",
+      `refs/heads/${branch}`,
+    ]).pipe(Effect.orElseSucceed(() => false));
+    if (localHead) return true;
+    const remoteTracking = yield* ok(repoRoot, [
+      "show-ref",
+      "--verify",
+      "--quiet",
+      `refs/remotes/origin/${branch}`,
+    ]).pipe(Effect.orElseSucceed(() => false));
+    if (remoteTracking) return true;
+    const remote = yield* git(
+      repoRoot,
+      ["ls-remote", "--exit-code", "--heads", "origin", `refs/heads/${branch}`],
+      { env: NON_INTERACTIVE_ENV, allowNonZeroExit: true, timeoutMs: 8_000 },
+    ).pipe(Effect.orElseSucceed(() => ({ exitCode: 1, stdout: "" })));
+    return remote.exitCode === 0 && remote.stdout.trim() !== "";
+  });
+
+  const checkoutBranchWorktree: NonNullable<HandoffGit["Service"]["checkoutBranchWorktree"]> =
+    Effect.fn("HandoffGit.checkoutBranchWorktree")(function* (input) {
+      const repoRoot = input.repoRoot;
+      const hookDisables = Array.from(
+        new Map([
+          ...HOOK_EVENT_DISABLES,
+          ...(yield* readConfiguredHookDisables(repoRoot)),
+        ]).entries(),
+      );
+      const noHooksEnv = withGitConfigs(
+        NON_INTERACTIVE_ENV,
+        [["core.hooksPath", "/dev/null"], ...hookDisables, ["submodule.recurse", "false"]],
+        hostPlatform,
+      );
+      const resolvedCommonDir = path.resolve(
+        repoRoot,
+        yield* outPath(repoRoot, ["rev-parse", "--git-common-dir"]),
+      );
+      // Best-effort fetch of the branch from origin before claiming the repo lock.
+      yield* git(repoRoot, [...NO_HOOKS_ARGS, "fetch", "--no-tags", "origin", input.branch], {
+        env: noHooksEnv,
+        allowNonZeroExit: true,
+        timeoutMs: 30_000,
+      }).pipe(Effect.ignore);
+
+      const undo: Array<Effect.Effect<void>> = [];
+      let rolledBack = false;
+      const rollback = Effect.suspend(() => {
+        if (rolledBack) return Effect.void;
+        rolledBack = true;
+        return Effect.forEach(undo.toReversed(), (step) => step, { discard: true });
+      });
+
+      const created = yield* repoLocks.withLock(
+        resolvedCommonDir,
+        Effect.gen(function* () {
+          const remoteRef = `refs/remotes/origin/${input.branch}`;
+          const localRef = `refs/heads/${input.branch}`;
+          const hasRemote = yield* ok(repoRoot, ["show-ref", "--verify", "--quiet", remoteRef]);
+          const hasLocal = yield* ok(repoRoot, ["show-ref", "--verify", "--quiet", localRef]);
+          if (!hasRemote && !hasLocal) {
+            return yield* new HandoffGitStepError({
+              step: "worktree",
+              detail: `Branch ${input.branch} is not available locally or on origin.`,
+            });
+          }
+          const startPoint = hasRemote ? remoteRef : localRef;
+          // Check if `localRef` is already checked out in another worktree.
+          const worktreeList = yield* git(repoRoot, ["worktree", "list", "--porcelain"]);
+          const branchInUse = worktreeList.stdout
+            .split(/\r?\n/)
+            .some((line) => line === `branch ${localRef}`);
+          const slug = input.branch
+            .replace(/[^A-Za-z0-9_-]+/g, "-")
+            .replace(/^-+|-+$/g, "")
+            .slice(0, 60);
+          const targetBranch = branchInUse
+            ? `${MOVED_BRANCH_PREFIX}${input.handoffId.slice(0, 8)}/${slug || "branch"}`
+            : input.branch;
+          const createNewBranch = branchInUse || !hasLocal;
+
+          const worktreePath = yield* folderLock.withPermit(
+            Effect.gen(function* () {
+              const taken = (target: string) =>
+                fileSystem.exists(target).pipe(Effect.orElseSucceed(() => true));
+              const claimed = (yield* taken(input.worktreePath))
+                ? `${input.worktreePath}-${input.handoffId.slice(0, 8)}`
+                : input.worktreePath;
+              if (yield* taken(claimed)) {
+                return yield* new HandoffGitStepError({
+                  step: "worktree",
+                  detail: "A checkout already sits where this one would go.",
+                });
+              }
+              yield* fileSystem
+                .makeDirectory(path.dirname(claimed), { recursive: true })
+                .pipe(
+                  Effect.mapError((cause) => new HandoffGitStepError({ step: "worktree", cause })),
+                );
+              undo.push(
+                git(repoRoot, [...NO_HOOKS_ARGS, "worktree", "remove", "--force", claimed], {
+                  env: noHooksEnv,
+                }).pipe(Effect.ignore),
+              );
+              if (createNewBranch) {
+                undo.push(
+                  git(repoRoot, [...NO_HOOKS_ARGS, "branch", "-D", targetBranch], {
+                    env: noHooksEnv,
+                  }).pipe(Effect.ignore),
+                );
+              }
+              yield* git(
+                repoRoot,
+                [
+                  ...NO_HOOKS_ARGS,
+                  "worktree",
+                  "add",
+                  ...(createNewBranch
+                    ? ["-b", targetBranch, claimed, startPoint]
+                    : [claimed, targetBranch]),
+                ],
+                { env: noHooksEnv },
+              );
+              return claimed;
+            }),
+          );
+          return { worktreePath, branch: targetBranch };
+        }).pipe(Effect.onError(() => rollback)),
+      );
+      return {
+        worktreePath: created.worktreePath,
+        branch: created.branch,
+        undo: repoLocks.withLock(resolvedCommonDir, rollback),
+      };
+    });
+
+  return HandoffGit.of({ canPack, pack, apply, hasBranch, checkoutBranchWorktree });
 });
 
 export const layer = Layer.effect(HandoffGit, make);

@@ -3,6 +3,7 @@ import type { IntegrationDO } from "./durable-objects/integration-do.ts";
 import type { MachineDO } from "./durable-objects/machine-do.ts";
 import type { OrgDO } from "./durable-objects/org-do.ts";
 import type { OrgRegistryDO } from "./durable-objects/org-registry-do.ts";
+import type { ThreadDO } from "./durable-objects/thread-do.ts";
 import type { UserProfileDO } from "./durable-objects/user-profile-do.ts";
 import type { UserRegistryDO } from "./durable-objects/user-registry-do.ts";
 
@@ -77,6 +78,7 @@ export interface AppEnv {
   INTEGRATION_DO: DurableObjectNamespace<IntegrationDO>;
   MACHINE_DO: DurableObjectNamespace<MachineDO>;
   CLOUD_MACHINE_DO: DurableObjectNamespace<CloudMachineDO>;
+  THREAD_DO?: DurableObjectNamespace<ThreadDO>;
   LINUX_VM_DO?: LinuxVmDoNamespace;
   ORG_DO: DurableObjectNamespace<OrgDO>;
   WORKSPACE_DISK?: R2Bucket;
@@ -135,4 +137,16 @@ export function userProfileStub(env: AppEnv, userId: string): DurableObjectStub<
 
 export function orgStub(env: AppEnv, orgId: string): DurableObjectStub<OrgDO> {
   return env.ORG_DO.getByName(orgId);
+}
+
+export function threadDoName(machineId: string, threadId: string): string {
+  return `${machineId}:${threadId}`;
+}
+
+export function threadStub(
+  env: AppEnv,
+  machineId: string,
+  threadId: string,
+): DurableObjectStub<ThreadDO> | null {
+  return env.THREAD_DO ? env.THREAD_DO.getByName(threadDoName(machineId, threadId)) : null;
 }

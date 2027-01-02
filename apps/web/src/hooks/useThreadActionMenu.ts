@@ -41,7 +41,11 @@ import { buildThreadRouteParams } from "../threadRoutes";
 import { threadChipCopyTarget } from "@t3tools/client-runtime/thread-reference";
 import { threadCanStartHandoff } from "@t3tools/client-runtime/state/peerLinks";
 import { canMoveThreadWorkspace, openThreadWorkspaceDialog } from "../state/threadWorkspace";
-import { openThreadHandoffDialog, readCanMoveThreads } from "../state/threadHandoff";
+import {
+  openThreadHandoffDialog,
+  readCanMoveOfflineThreads,
+  readCanMoveThreads,
+} from "../state/threadHandoff";
 import { threadEnvironment } from "../state/threads";
 import { threadTriagePermitted, useOrchestrationCommand } from "../state/use-orchestration-command";
 import { readEnvironmentScope } from "../state/session";
@@ -209,6 +213,9 @@ export function useThreadActionMenu(input: {
         canMoveWorkspace: canMoveThreadWorkspace(thread),
         canContinueElsewhere:
           threadCanStartHandoff(thread.handoff) && readCanMoveThreads(threadRef.environmentId),
+        canContinueElsewhereOffline:
+          threadCanStartHandoff(thread.handoff) &&
+          readCanMoveOfflineThreads(threadRef.environmentId),
         canTurnIntoProject: canTurnThreadIntoProject(threadRef),
         canRestartPersistentAgent:
           thread.persistentIdentity != null &&
@@ -224,6 +231,11 @@ export function useThreadActionMenu(input: {
       if (!api) return;
       if (
         threadActionRequiresOperate(action) &&
+        !(
+          action === "continue-elsewhere" &&
+          threadCanStartHandoff(thread.handoff) &&
+          readCanMoveOfflineThreads(threadRef.environmentId)
+        ) &&
         !(isThreadTriageAction(action)
           ? threadTriagePermitted(threadRef.environmentId)
           : readEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope))

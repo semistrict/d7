@@ -179,4 +179,28 @@ describe("buildSidebarThreadMenuItems", () => {
     expect(sidebarItems.find((item) => item.id === "archive")?.disabled).toBe(true);
     expect(sidebarItems.find((item) => item.id === "delete")?.disabled).toBe(true);
   });
+
+  it("keeps continue-elsewhere enabled for offline threads even when canOperate is false and isRunning is true", () => {
+    const sidebarItems = buildSidebarThreadMenuItems({
+      ...baseState,
+      canOperate: false,
+      canTriage: true,
+      isRunning: true,
+      canContinueElsewhere: true,
+      canContinueElsewhereOffline: true,
+      confirmsDelete: true,
+    });
+    const handoffItem = sidebarItems.find((item) => item.id === "continue-elsewhere");
+    expect(handoffItem?.disabled).toBe(false);
+
+    const headerItems = buildThreadActionMenuItems({
+      ...baseState,
+      canOperate: false,
+      canTriage: true,
+      isRunning: true,
+      canContinueElsewhere: true,
+      canContinueElsewhereOffline: true,
+    });
+    expect(headerItems.find((item) => item.id === "continue-elsewhere")?.disabled).toBe(false);
+  });
 });

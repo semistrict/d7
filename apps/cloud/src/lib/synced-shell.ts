@@ -61,12 +61,33 @@ export const syncedThreadTitle = (shell: ArrayBuffer, threadId: string): string 
 
 /** The repository a synced thread's project checks out, or null when it has none or never said. */
 export function syncedThreadRepository(shell: ArrayBuffer | null, threadId: string): string | null {
-  if (!shell) return null;
-  const { thread, projects } = findThread(shell, threadId);
-  const identity = projects?.find(
-    (project) => project.id === thread?.projectId,
-  )?.repositoryIdentity;
-  return identity?.origin?.canonicalKey ?? identity?.canonicalKey ?? null;
+  return syncedThreadSourceInfo(shell, threadId).repository;
+}
+
+/** Source repository and scratch metadata for a synced thread, used by fork and offline handoff. */
+export function syncedThreadSourceInfo(
+  shell: ArrayBuffer | null,
+  threadId: string,
+): {
+  readonly repository: string | null;
+  readonly repositoryIdentity: RepositoryIdentity | null;
+  readonly scratch: boolean;
+} {
+  if (!shell) return { repository: null, repositoryIdentity: null, scratch: false };
+  try {
+    const { thread, projects } = findThread(shell, threadId);
+    const project = projects?.find((item) => item.id === thread?.projectId);
+    const identity = project?.repositoryIdentity ?? null;
+    const repository = identity?.origin?.canonicalKey ?? identity?.canonicalKey ?? null;
+    const root = project?.workspaceRoot?.replaceAll("\\", "/").replace(/\/+$/, "") ?? "";
+    const scratch =
+      identity === null &&
+      project?.title?.trim() === "No project" &&
+      (root === "scratch" || root.endsWith("/scratch"));
+    return { repository, repositoryIdentity: identity, scratch };
+  } catch {
+    return { repository: null, repositoryIdentity: null, scratch: false };
+  }
 }
 
 export function syncedThreadLocation(shell: ArrayBuffer, threadId: string) {

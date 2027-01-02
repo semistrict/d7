@@ -15,6 +15,7 @@ import {
   TRANSACT_TOOL_NAME,
   WorkstreamWatchHoldSyncJson,
 } from "@t3tools/contracts/dockyardProtocol";
+import { RepositoryIdentity } from "@t3tools/contracts/environment";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
   PERSISTENT_THREAD_AVATAR_SEED_MAX_LENGTH,
@@ -23,6 +24,7 @@ import {
   type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts/orchestrationV2";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import { ThreadHandoffOfflineAlreadyMoved } from "@t3tools/contracts/rpc";
 import {
   formatWorkstreamCoordinatorDescription,
   formatWorkstreamCoordinatorName,
@@ -215,12 +217,22 @@ const SavedThread = Schema.Struct({
 });
 export type SavedThread = typeof SavedThread.Type;
 const decodeSavedThread = Schema.decodeUnknownEffect(Schema.Struct({ snapshot: SavedThread }));
+const OfflineHandoffSourceSchema = Schema.Struct({
+  repository: Schema.NullOr(Schema.String),
+  repositoryIdentity: Schema.optionalKey(Schema.NullOr(RepositoryIdentity)),
+  sourceLabel: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  scratch: Schema.optionalKey(Schema.Boolean),
+  offlineHandoff: Schema.optionalKey(Schema.NullOr(ThreadHandoffOfflineAlreadyMoved)),
+  snapshot: SavedThread,
+});
+export type OfflineHandoffSource = typeof OfflineHandoffSourceSchema.Type;
+const decodeOfflineHandoffSource = Schema.decodeUnknownEffect(OfflineHandoffSourceSchema);
 
 const workstreamPath = (workstreamId: string, ...segments: ReadonlyArray<string>) =>
   [WORKSTREAMS_PATH, ...[workstreamId, ...segments].map(encodeURIComponent)].join("/");
 const threadPath = (
   threadId: string,
-  resource: "access" | "fork-source" | "workstream-context",
+  resource: "access" | "fork-source" | "offline-handoff" | "workstream-context",
   workstreamId?: string,
   extraParams?: Readonly<Record<string, string>>,
 ) => {
@@ -491,6 +503,22 @@ export class DockyardTaskClient extends Context.Service<
       threadId: ThreadId,
       environmentId: EnvironmentId,
     ) => Effect.Effect<SavedThread | null, OrchestratorMcpFailure>;
+    /** Saved thread snapshot + repository/scratch/handoff metadata for an offline handoff. */
+    readonly getOfflineHandoffSource: (
+      threadId: ThreadId,
+      environmentId: EnvironmentId,
+    ) => Effect.Effect<OfflineHandoffSource | null, OrchestratorMcpFailure>;
+    /** Records an offline handoff departure on the source thread's DO in Dockyard 7 Cloud. */
+    readonly recordOfflineHandoff: (input: {
+      readonly sourceEnvironmentId: EnvironmentId;
+      readonly sourceThreadId: ThreadId;
+      readonly handoffId: string;
+      readonly targetEnvironmentId: EnvironmentId;
+      readonly targetLabel: string;
+      readonly targetThreadId: ThreadId;
+      readonly movedAt: string;
+      readonly fidelity: "full" | "partial";
+    }) => Effect.Effect<void, OrchestratorMcpFailure>;
     /** How a thread on this machine is linked, or null when no such thread is here. */
     readonly describeThread: (threadId: ThreadId) => Effect.Effect<DescribedLocalThread | null>;
   }
@@ -1090,6 +1118,42 @@ const make = Effect.gen(function* () {
         return snapshot;
       },
     ),
+    getOfflineHandoffSource: Effect.fn("DockyardTaskClient.getOfflineHandoffSource")(
+      function* (threadId, environmentId) {
+        const reply = yield* request(
+          "GET",
+          threadPath(threadId, "offline-handoff", undefined, { environmentId }),
+        );
+        if (reply.status === 404) return null;
+        return yield* decodeOfflineHandoffSource(yield* parseReply(reply)).pipe(
+          Effect.tapError((cause) =>
+            Effect.logWarning("Dockyard 7's offline handoff source is unreadable", {
+              threadId,
+              cause,
+            }),
+          ),
+          Effect.mapError(
+            () =>
+              new OrchestratorMcpFailure({
+                code: "orchestration_error",
+                message: "Dockyard 7's saved copy of this thread is unreadable.",
+              }),
+          ),
+        );
+      },
+    ),
+    recordOfflineHandoff: Effect.fn("DockyardTaskClient.recordOfflineHandoff")(function* (input) {
+      const reply = yield* request("POST", threadPath(input.sourceThreadId, "offline-handoff"), {
+        sourceEnvironmentId: input.sourceEnvironmentId,
+        handoffId: input.handoffId,
+        targetEnvironmentId: input.targetEnvironmentId,
+        targetLabel: input.targetLabel,
+        targetThreadId: input.targetThreadId,
+        movedAt: input.movedAt,
+        fidelity: input.fidelity,
+      });
+      yield* parseReply(reply);
+    }),
     describeThread,
   });
 });

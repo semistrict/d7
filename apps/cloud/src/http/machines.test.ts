@@ -13,6 +13,7 @@ vi.mock("cloudflare:workers", () => ({
 }));
 
 import { MachineDO } from "../durable-objects/machine-do.ts";
+import { ThreadDO } from "../durable-objects/thread-do.ts";
 import type { AppEnv } from "../env.ts";
 import { handleDockyardThemeAsset, resolvePublicIconAssetPath } from "../lib/dockyard-theme.ts";
 import {
@@ -1256,5 +1257,173 @@ describe("D7 Cloud automatic environment registration and relay directory", () =
     expect(picked2?.id).toBe(newerOnlineId);
     expect(picked1?.endpoint.httpBaseUrl).toBe(`https://m-${newerOnlineId}.d7.semistrict.com`);
     expect(picked2?.endpoint.httpBaseUrl).toBe(picked1?.endpoint.httpBaseUrl);
+  });
+});
+
+describe("ThreadDO sharded snapshot storage and offline handoff", () => {
+  it("shards thread uploads to ThreadDO, drains legacy MachineDO chunks, reads with legacy fallback, and cleans up on shell pruning and revoke", async () => {
+    const key = "T".repeat(43);
+    const id = (await sha256Hex(key)).slice(0, 48);
+    const threadDos = new Map<string, ThreadDO>();
+    const env = {
+      BASE_DOMAIN: "d7.semistrict.com",
+      MACHINE_DO: {
+        getByName: (name: string) => {
+          if (name !== id) throw new Error(`unexpected machine ${name}`);
+          return machine;
+        },
+      },
+      THREAD_DO: {
+        getByName: (name: string) => {
+          let existing = threadDos.get(name);
+          if (!existing) {
+            existing = new ThreadDO(createDurableObjectState(), env);
+            threadDos.set(name, existing);
+          }
+          return existing;
+        },
+      },
+      USER_PROFILE_DO: {
+        getByName: () => ({
+          machineList: async () => [{ id, linked_at: "2027-01-01T00:00:00.000Z" }],
+        }),
+      },
+    } as unknown as AppEnv;
+
+    const machineState = createDurableObjectState();
+    const machine = new MachineDO(machineState, env);
+    expect(machine.enroll("gh:1", { environmentId: "env-mac", label: "Mac", machineId: id })).toBe(
+      true,
+    );
+
+    // Seed a legacy snapshot directly in MachineDO to verify transparent fallback and draining.
+    const legacyPayload = new TextEncoder().encode(JSON.stringify({ legacy: true })).buffer;
+    machine.save("env-mac", "thread:legacy-1", "2027-01-01T00:00:00.000Z", legacyPayload);
+    const legacyRead = await machine.history("gh:1", "thread:legacy-1");
+    expect(legacyRead).not.toBeNull();
+    expect(JSON.parse(new TextDecoder().decode(legacyRead!))).toEqual({ legacy: true });
+
+    // Upload a thread through /_d7/host — should shard into ThreadDO without writing blobs to MachineDO.
+    const shardedBody = JSON.stringify({
+      snapshotSequence: 5,
+      projection: { thread: { id: "thr-1", title: "Sharded" } },
+    });
+    const uploadUrl = new URL(
+      "https://d7.semistrict.com/_d7/host?id=env-mac&name=thread:thr-1&revision=2027-01-02T00:00:00.000Z",
+    );
+    const uploadRes = await machineTransport(
+      new Request(uploadUrl, {
+        method: "PUT",
+        headers: { Authorization: `Bearer ${key}` },
+        body: shardedBody,
+      }),
+      env,
+      uploadUrl,
+    );
+    expect(uploadRes?.status).toBe(200);
+    // MachineDO's own history table should NOT hold thread:thr-1 chunks, only revisions.
+    expect(
+      machineState.storage.sql
+        .exec<{ c: number }>("SELECT COUNT(*) AS c FROM history WHERE name = 'thread:thr-1'")
+        .toArray()[0]?.c,
+    ).toBe(0);
+    expect(machine.revisions("env-mac")).toMatchObject({
+      "thread:thr-1": "2027-01-02T00:00:00.000Z",
+    });
+
+    // Reading via MachineDO.history() and ThreadDO.getSnapshot() returns the sharded body, isolated by owner.
+    const readOwn = await machine.history("gh:1", "thread:thr-1");
+    expect(new TextDecoder().decode(readOwn!)).toBe(shardedBody);
+    const threadDo = threadDos.get(`${id}:thr-1`)!;
+    expect(await threadDo.getSnapshot("gh:other")).toBeNull();
+
+    // Re-uploading legacy-1 via /_d7/host shards it to ThreadDO and drains legacy chunks from MachineDO.
+    const drainUrl = new URL(
+      "https://d7.semistrict.com/_d7/host?id=env-mac&name=thread:legacy-1&revision=2027-01-02T00:01:00.000Z",
+    );
+    const drainRes = await machineTransport(
+      new Request(drainUrl, {
+        method: "PUT",
+        headers: { Authorization: `Bearer ${key}` },
+        body: JSON.stringify({ migrated: true }),
+      }),
+      env,
+      drainUrl,
+    );
+    expect(drainRes?.status).toBe(200);
+    expect(
+      machineState.storage.sql
+        .exec<{ c: number }>("SELECT COUNT(*) AS c FROM history WHERE name = 'thread:legacy-1'")
+        .toArray()[0]?.c,
+    ).toBe(0);
+    expect(
+      JSON.parse(new TextDecoder().decode((await machine.history("gh:1", "thread:legacy-1"))!)),
+    ).toEqual({ migrated: true });
+
+    // Record an offline handoff on thr-1 and verify persistence across subsequent snapshot updates.
+    expect(
+      threadDo.recordOfflineHandoff({
+        owner: "gh:1",
+        machineId: id,
+        environmentId: "env-mac",
+        threadId: "thr-1",
+        handoff: {
+          state: "departed",
+          handoffId: "h-offline-1",
+          environmentId: "env-linux",
+          label: "Linux Box",
+          threadId: "thread:import:abc",
+          movedAt: "2027-01-02T01:00:00.000Z",
+          fidelity: "partial",
+        },
+      }),
+    ).toBe(true);
+    expect(threadDo.getOfflineHandoff("gh:1")?.threadId).toBe("thread:import:abc");
+    expect(threadDo.getOfflineHandoff("gh:other")).toBeNull();
+    // Another owner cannot overwrite the handoff record.
+    expect(
+      threadDo.recordOfflineHandoff({
+        owner: "gh:other",
+        machineId: id,
+        environmentId: "env-mac",
+        threadId: "thr-1",
+        handoff: {
+          state: "departed",
+          handoffId: "hijack",
+          environmentId: "env-evil",
+          label: "Evil",
+          threadId: "thread:import:evil",
+          movedAt: "2027-01-02T02:00:00.000Z",
+          fidelity: "partial",
+        },
+      }),
+    ).toBe(false);
+
+    // Shell upload dropping legacy-1 deletes its ThreadDO via waitUntil cleanup.
+    const shellBody = JSON.stringify({
+      threads: [{ id: "thr-1" }],
+      archivedThreads: [],
+    });
+    const shellUrl = new URL(
+      "https://d7.semistrict.com/_d7/host?id=env-mac&name=shell&revision=10",
+    );
+    const shellRes = await machineTransport(
+      new Request(shellUrl, {
+        method: "PUT",
+        headers: { Authorization: `Bearer ${key}` },
+        body: shellBody,
+      }),
+      env,
+      shellUrl,
+    );
+    expect(shellRes?.status).toBe(200);
+    await machineState.background();
+    expect(await threadDos.get(`${id}:legacy-1`)!.getSnapshot("gh:1")).toBeNull();
+    expect(await threadDo.getSnapshot("gh:1")).not.toBeNull();
+
+    // Revoking the machine cleans up remaining ThreadDOs too.
+    await machine.revoke("gh:1");
+    await machineState.background();
+    expect(await threadDo.getSnapshot("gh:1")).toBeNull();
   });
 });

@@ -1,3 +1,5 @@
+import { useAtomValue } from "@effect/atom-react";
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import { resolveUserMessagePresentation } from "@t3tools/client-runtime/user-message";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -8,13 +10,22 @@ import { Link } from "@tanstack/react-router";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import { part, plural, T, useGT, Var } from "gt-react";
-import { ArrowUpIcon, EyeIcon, LockIcon, LogOutIcon, UsersIcon, WifiOffIcon } from "lucide-react";
+import {
+  ArrowUpIcon,
+  EyeIcon,
+  LockIcon,
+  LogOutIcon,
+  MonitorUpIcon,
+  UsersIcon,
+  WifiOffIcon,
+} from "lucide-react";
 import { useEffect, useReducer, useState, type FormEvent, type KeyboardEvent } from "react";
 import { RichText } from "../../RichText";
 import { useMediaQuery } from "~/hooks/useMediaQuery";
 import { useHasSoftwareKeyboard, useSoftwareKeyboardOpen } from "~/hooks/useSoftwareKeyboardOpen";
 import type { DockyardTeam } from "~/lib/dockyardApi";
 import { withDockyardSocketUrl } from "~/lib/dockyardTransport";
+import { canMoveOfflineThreadsAtom, openThreadHandoffDialog } from "~/state/threadHandoff";
 import { cn } from "~/lib/utils";
 import { COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS } from "~/workspaceTitlebar";
 import { markdownProseDirection, textDirection } from "~/textDirection";
@@ -864,6 +875,7 @@ function SharedThreadViewSession({
     initialSharedThreadStreamState,
   );
   const sidePanels = stream.projection?.thread.sidePanels ?? EMPTY_SIDE_PANELS;
+  const canMoveOffline = useAtomValue(canMoveOfflineThreadsAtom(environmentId));
   const [openSidePanelId, setOpenSidePanelId] = useState<SidePanelId | null>(null);
   const [participantsOpen, setParticipantsOpen] = useState(false);
   const [leaving, setLeaving] = useState(false);
@@ -1338,15 +1350,29 @@ function SharedThreadViewSession({
                         {stream.meta?.live ? null : (
                           <div
                             data-shared-thread-offline="true"
-                            className="mb-2 flex items-center gap-2 rounded-lg border border-border/70 bg-muted/40 px-3.5 py-2.5 text-xs text-muted-foreground"
+                            className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/70 bg-muted/40 px-3.5 py-2.5 text-xs text-muted-foreground"
                           >
-                            <WifiOffIcon aria-hidden className="size-3.5 shrink-0" />
-                            <span>
-                              <T>
-                                Your machine is offline, so this is the thread as last synced.
-                                Prompts you send now wait up to 24 hours for it.
-                              </T>
-                            </span>
+                            <div className="flex min-w-0 items-center gap-2">
+                              <WifiOffIcon aria-hidden className="size-3.5 shrink-0" />
+                              <span>
+                                <T>
+                                  Your machine is offline, so this is the thread as last synced.
+                                  Prompts you send now wait up to 24 hours for it.
+                                </T>
+                              </span>
+                            </div>
+                            {canMoveOffline ? (
+                              <Button
+                                size="xs"
+                                variant="outline"
+                                onClick={() =>
+                                  openThreadHandoffDialog(scopeThreadRef(environmentId, threadId))
+                                }
+                              >
+                                <MonitorUpIcon className="size-3" />
+                                <T>Move to another machine…</T>
+                              </Button>
+                            ) : null}
                           </div>
                         )}
                         <SharedThreadOwnerComposer

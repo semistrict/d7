@@ -62,7 +62,9 @@ import { handleDockyardReviewRoutes } from "./dockyard-review-routes.ts";
 import {
   machineStub,
   requestingMachineId,
+  readOwnerThreadForkSource,
   readViewableThread,
+  recordOwnerOfflineHandoff,
   resolveOwnerMachine,
 } from "./machines.ts";
 
@@ -2518,6 +2520,89 @@ export async function handleDockyardMultiplayerRoutes(
         },
       },
     );
+  }
+
+  // GET / POST /api/dockyard/threads/:threadId/offline-handoff?environmentId=...
+  const offlineHandoffMatch = /^\/api\/dockyard\/threads\/([^/]+)\/offline-handoff$/.exec(pathname);
+  if (offlineHandoffMatch?.[1]) {
+    const sourceThreadId = decodeURIComponent(offlineHandoffMatch[1]);
+    if (method === "GET") {
+      const source = await readOwnerThreadForkSource(
+        env,
+        session.userId,
+        sourceThreadId,
+        url.searchParams.get("environmentId")?.trim() || null,
+      );
+      if (!source) return json({ error: "Thread not found." }, 404);
+      const extraFields =
+        (source.repositoryIdentity !== null
+          ? `,"repositoryIdentity":${JSON.stringify(source.repositoryIdentity)}`
+          : "") +
+        (source.sourceLabel !== null
+          ? `,"sourceLabel":${JSON.stringify(source.sourceLabel)}`
+          : "") +
+        (source.scratch ? `,"scratch":true` : "") +
+        (source.offlineHandoff !== null
+          ? `,"offlineHandoff":${JSON.stringify(source.offlineHandoff)}`
+          : "");
+      return new Response(
+        new Blob([
+          `{"repository":${JSON.stringify(source.repository)}${extraFields},"snapshot":`,
+          source.snapshot,
+          "}",
+        ]),
+        {
+          status: 200,
+          headers: {
+            "Content-Type": "application/json",
+            "Cache-Control": "private, no-store",
+          },
+        },
+      );
+    }
+    if (method !== "POST") return json({ error: "Method not allowed." }, 405);
+    const body = (await request.json().catch(() => null)) as {
+      readonly sourceEnvironmentId?: unknown;
+      readonly handoffId?: unknown;
+      readonly targetEnvironmentId?: unknown;
+      readonly targetLabel?: unknown;
+      readonly targetThreadId?: unknown;
+      readonly movedAt?: unknown;
+      readonly fidelity?: unknown;
+    } | null;
+    if (
+      !body ||
+      typeof body.sourceEnvironmentId !== "string" ||
+      !body.sourceEnvironmentId.trim() ||
+      typeof body.handoffId !== "string" ||
+      !body.handoffId.trim() ||
+      typeof body.targetEnvironmentId !== "string" ||
+      !body.targetEnvironmentId.trim() ||
+      typeof body.targetLabel !== "string" ||
+      !body.targetLabel.trim() ||
+      typeof body.targetThreadId !== "string" ||
+      !body.targetThreadId.trim() ||
+      (body.fidelity !== "full" && body.fidelity !== "partial")
+    ) {
+      return json({ error: "Invalid offline handoff payload." }, 400);
+    }
+    const recorded = await recordOwnerOfflineHandoff(env, session.userId, {
+      sourceEnvironmentId: body.sourceEnvironmentId.trim(),
+      sourceThreadId,
+      handoff: {
+        state: "departed",
+        handoffId: body.handoffId.trim(),
+        environmentId: body.targetEnvironmentId.trim(),
+        label: body.targetLabel.trim(),
+        threadId: body.targetThreadId.trim(),
+        movedAt:
+          typeof body.movedAt === "string" && body.movedAt.trim()
+            ? body.movedAt.trim()
+            : new Date().toISOString(),
+        fidelity: body.fidelity,
+      },
+    });
+    return json({ ok: true, recorded }, 200);
   }
 
   return null;

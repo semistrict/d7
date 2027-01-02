@@ -56,6 +56,7 @@ export function createThreadRowPermissionsAtom(input: {
   ) => Atom.Atom<AsyncResult.AsyncResult<AuthSessionState, unknown>>;
   readonly guestSharePermissionAtom: (environmentId: EnvironmentId) => Atom.Atom<boolean>;
   readonly moveThreadPermissionAtom: (environmentId: EnvironmentId) => Atom.Atom<boolean>;
+  readonly canMoveOfflineAtom?: (environmentId: EnvironmentId) => Atom.Atom<boolean>;
 }): Atom.Atom<ReadonlyMap<EnvironmentId, ThreadRowPermissions>> {
   let previous = new Map<EnvironmentId, ThreadRowPermissions>();
   return Atom.make((get) => {
@@ -77,7 +78,9 @@ export function createThreadRowPermissionsAtom(input: {
           config,
         ),
         canMoveThreads:
-          get(input.moveThreadPermissionAtom(environmentId)) && offersLinkedEnvironments(config),
+          (get(input.moveThreadPermissionAtom(environmentId)) &&
+            offersLinkedEnvironments(config)) ||
+          (input.canMoveOfflineAtom !== undefined && get(input.canMoveOfflineAtom(environmentId))),
         canGroupThreads: canOperateThread && config?.settings.threadGroupsEnabled === true,
       };
       const prior = previous.get(environmentId);

@@ -20,14 +20,19 @@ import {
   RelayEnvironmentStatusScope,
 } from "@t3tools/contracts/relay";
 import { SIDE_PANEL_PAGE_ROUTE_PREFIX } from "@t3tools/contracts/sidePanel";
-import { orgRegistryStub, orgStub, type AppEnv, userProfileStub } from "../env.ts";
+import { orgRegistryStub, orgStub, threadStub, type AppEnv, userProfileStub } from "../env.ts";
 import type { ActiveMemberAccess } from "../durable-objects/org-do.ts";
+import {
+  THREAD_DO_SNAPSHOT_MAX_BYTES,
+  type ThreadOfflineHandoffRecord,
+} from "../durable-objects/thread-do.ts";
 import { fromOwnPage } from "../lib/auth-request.ts";
 import { decryptJson, encryptJson, randomToken, sha256Hex } from "../lib/crypto.ts";
 import type { ForgeOrg } from "../lib/forge/index.ts";
 import { parseRequestOrgHost, resolveBaseDomain } from "../lib/org-host.ts";
 import { type CloudSession, readSessionFromRequest, verifyRequestDpop } from "../lib/session.ts";
 import { MACHINE_HISTORY_MAX_THREAD_BYTES } from "../lib/machine-history.ts";
+import { readUploadedThreadFacts } from "../threads/WorkstreamOverviews.ts";
 import {
   ADD_UNPLACED_ACTIONS,
   CREATE_WORKSTREAM_ACTIONS,
@@ -37,7 +42,7 @@ import {
 import {
   resolveThreadTargetOrgDecision,
   syncedShellThreadOrProjectBinding,
-  syncedThreadRepository,
+  syncedThreadSourceInfo,
   type OrgThreadProjectScope,
   type ThreadProjectRepoBinding,
 } from "../lib/synced-shell.ts";
@@ -437,10 +442,9 @@ export async function machineAccount(request: Request, env: AppEnv, owner: strin
     );
     if (!machine) return missing();
     const thread = url.searchParams.get("thread");
-    const data = await machineStub(machine.id).history(
-      owner,
-      thread ? "thread:" + thread : "shell",
-    );
+    const data = thread
+      ? await readMachineThreadSnapshot(env, machine.id, owner, thread)
+      : await machineStub(machine.id).history(owner, "shell");
     return data
       ? new Response(data, {
           headers: { "Cache-Control": "private, no-store", "Content-Type": "application/json" },
@@ -1334,13 +1338,14 @@ export async function resolveOwnerMachine(
   if (cleanEnvId || candidates.length === 0) return null;
 
   if (cleanThreadId) {
-    const historyKey = `thread:${cleanThreadId}`;
     let offlineWithHistory: (typeof candidates)[number] | null = null;
     for (const candidate of candidates) {
-      const stub = isCloudMachineId(candidate.machineId)
-        ? env.CLOUD_MACHINE_DO.getByName(candidate.machineId)
-        : env.MACHINE_DO.getByName(candidate.machineId);
-      const data = await stub.history(ownerUserId, historyKey).catch(() => null);
+      const data = await readMachineThreadSnapshot(
+        env,
+        candidate.machineId,
+        ownerUserId,
+        cleanThreadId,
+      ).catch(() => null);
       if (data) {
         if (candidate.online) return toPublic(candidate);
         offlineWithHistory ??= candidate;
@@ -1357,16 +1362,43 @@ export async function resolveOwnerMachine(
   return picked ? toPublic(picked) : null;
 }
 
-/** A thread's whole synced history and its repository: what a teammate's fork starts from. */
-async function readOwnerThreadForkSource(
+async function readMachineThreadSnapshot(
+  env: AppEnv,
+  machineId: string,
+  ownerUserId: string,
+  threadId: string,
+): Promise<ArrayBuffer | null> {
+  if (!isCloudMachineId(machineId)) {
+    const sharded = threadStub(env, machineId, threadId);
+    if (sharded) {
+      const data = await sharded.getSnapshot(ownerUserId).catch(() => null);
+      if (data) return data;
+    }
+  }
+  const machine = isCloudMachineId(machineId)
+    ? env.CLOUD_MACHINE_DO.getByName(machineId)
+    : env.MACHINE_DO.getByName(machineId);
+  return machine.history(ownerUserId, `thread:${threadId}`);
+}
+
+export interface ViewableThreadSource {
+  readonly repository: string | null;
+  readonly repositoryIdentity: ReturnType<typeof syncedThreadSourceInfo>["repositoryIdentity"];
+  readonly sourceLabel: string | null;
+  readonly scratch: boolean;
+  readonly offlineHandoff: ThreadOfflineHandoffRecord | null;
+  readonly snapshot: ArrayBuffer;
+}
+
+/** A thread's whole synced history and its repository: what a teammate's fork or offline handoff starts from. */
+export async function readOwnerThreadForkSource(
   env: AppEnv,
   ownerUserId: string,
   threadId: string,
   environmentId?: string | null,
-): Promise<{ readonly repository: string | null; readonly snapshot: ArrayBuffer } | null> {
+): Promise<ViewableThreadSource | null> {
   const rows = await userProfileStub(env, ownerUserId).machineList();
   const cleanEnvId = environmentId?.trim() || null;
-  const historyKey = `thread:${threadId}`;
 
   for (const row of rows) {
     const machine = isCloudMachineId(row.id)
@@ -1375,14 +1407,59 @@ async function readOwnerThreadForkSource(
     const desc = await machine.describe(ownerUserId);
     if (!desc) continue;
     if (cleanEnvId && desc.environmentId !== cleanEnvId) continue;
-    const snapshot = await machine.history(ownerUserId, historyKey);
+    const snapshot = await readMachineThreadSnapshot(env, row.id, ownerUserId, threadId);
     if (snapshot) {
-      const shell = await machine.history(ownerUserId, "shell");
-      return { repository: syncedThreadRepository(shell, threadId), snapshot };
+      const [shell, offlineHandoff] = await Promise.all([
+        machine.history(ownerUserId, "shell"),
+        !isCloudMachineId(row.id)
+          ? Promise.resolve(
+              threadStub(env, row.id, threadId)?.getOfflineHandoff(ownerUserId) ?? null,
+            ).catch(() => null)
+          : Promise.resolve(null),
+      ]);
+      const sourceInfo = syncedThreadSourceInfo(shell, threadId);
+      return {
+        repository: sourceInfo.repository,
+        repositoryIdentity: sourceInfo.repositoryIdentity,
+        sourceLabel: desc.label ?? null,
+        scratch: sourceInfo.scratch,
+        offlineHandoff,
+        snapshot,
+      };
     }
     if (cleanEnvId) return null;
   }
   return null;
+}
+
+/** Records an offline handoff on the source thread's DO so subsequent inspections know it moved. */
+export async function recordOwnerOfflineHandoff(
+  env: AppEnv,
+  ownerUserId: string,
+  input: {
+    readonly sourceEnvironmentId: string;
+    readonly sourceThreadId: string;
+    readonly handoff: ThreadOfflineHandoffRecord;
+  },
+): Promise<boolean> {
+  if (!env.THREAD_DO) return false;
+  const rows = await userProfileStub(env, ownerUserId).machineList();
+  for (const row of rows) {
+    if (isCloudMachineId(row.id)) continue;
+    const machine = env.MACHINE_DO.getByName(row.id);
+    const desc = await machine.describe(ownerUserId);
+    if (!desc || desc.environmentId !== input.sourceEnvironmentId) continue;
+    const stub = threadStub(env, row.id, input.sourceThreadId);
+    if (!stub) return false;
+    return stub.recordOfflineHandoff({
+      owner: ownerUserId,
+      machineId: row.id,
+      environmentId: input.sourceEnvironmentId,
+      threadId: input.sourceThreadId,
+      handoff: input.handoff,
+    });
+  }
+  return false;
 }
 
 /**
@@ -1915,6 +1992,29 @@ export async function machineTransport(request: Request, env: AppEnv, url: URL) 
     if (request.method !== "PUT") return denied();
     const name = url.searchParams.get("name");
     if (!name || (name !== "shell" && !name.startsWith("thread:"))) return denied();
+    const revision = url.searchParams.get("revision") ?? "";
+    if (name.startsWith("thread:") && env.THREAD_DO) {
+      const threadId = name.slice("thread:".length);
+      const auth = await machine.authorizeThreadUpload(id, environmentId, threadId);
+      if (!auth) return denied();
+      const body = await readBoundedHistoryBody(request, THREAD_DO_SNAPSHOT_MAX_BYTES);
+      const snapshotFacts = auth.needsOverviewFacts ? readUploadedThreadFacts(body) : undefined;
+      const sharded = threadStub(env, id, threadId);
+      const [, recorded] = await Promise.all([
+        sharded
+          ? sharded.putSnapshot({
+              owner: auth.owner,
+              machineId: id,
+              environmentId,
+              threadId,
+              revision,
+              body,
+            })
+          : Promise.resolve(null),
+        machine.recordThreadUpload(id, environmentId, name, revision, snapshotFacts),
+      ]);
+      return recorded ? json({ ok: true }) : denied();
+    }
     const body = name.startsWith("thread:")
       ? await readBoundedHistoryBody(request, MACHINE_HISTORY_MAX_THREAD_BYTES)
       : await request.arrayBuffer();
@@ -1928,13 +2028,7 @@ export async function machineTransport(request: Request, env: AppEnv, url: URL) 
     const keep = shell
       ? [...shell.threads, ...shell.archivedThreads].map((thread) => "thread:" + thread.id)
       : undefined;
-    const saved = await machine.save(
-      environmentId,
-      name,
-      url.searchParams.get("revision") ?? "",
-      body,
-      keep,
-    );
+    const saved = await machine.save(environmentId, name, revision, body, keep);
     return saved ? json({ ok: true }) : denied();
   }
   if (url.pathname === "/api/dockyard/desktop-relay-session" && request.method === "POST") {
