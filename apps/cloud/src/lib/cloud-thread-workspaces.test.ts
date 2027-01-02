@@ -80,7 +80,7 @@ describe("CloudThreadWorkspaces", () => {
     await t.workspaces.writeFile("/home/agent/workspace/notes.txt", btoa("all"));
     await t.settle();
     const [spare] = t.forks();
-    expect(spare![1].commands.at(-1)).toContain("-C /home/agent/workspace/app status");
+    expect(spare![1].commands.at(-1)).toMatch(/ls-tree.* \/home\/agent\/workspace\/app$/s);
 
     await t.workspaces.writeFile(`${one}/a.txt`, btoa("one"));
     await t.settle();

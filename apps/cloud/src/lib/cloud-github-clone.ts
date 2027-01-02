@@ -686,12 +686,15 @@ export async function checkRootHeads(vm: DoAgentToolExec, sql: DoSqlStorage): Pr
   }
 }
 
+const WARM_CHECKOUT = `git --no-optional-locks -C "$1" status --porcelain >/dev/null
+git -C "$1" ls-tree -r HEAD >/dev/null`;
+
 /**
- * Has a new fork get what git needs to know about the checkout's files, so that the first commands
- * of its thread don't wait for that. Leaves no lock if it is cut off.
+ * Has a new fork get what git reads for a status (each file's metadata) and for a fetch (each
+ * directory of the commit), so that a thread doesn't wait for that. Leaves no lock if it is cut off.
  */
 export async function warmCheckout(vm: DoAgentToolExec, repo: CloudProjectRepoRow): Promise<void> {
-  await vm.exec("git", ["--no-optional-locks", "-C", repo.repo_root, "status", "--porcelain"], {
+  await vm.exec("/bin/bash", ["-c", WARM_CHECKOUT, "warm", repo.repo_root], {
     timeout: CLONE_TIMEOUT_MS,
   });
 }
