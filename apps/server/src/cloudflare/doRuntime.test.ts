@@ -14,6 +14,7 @@ import {
   type CloudDoTurnIntent,
   type DoWsRpcContext,
   dispatchCloudDoCommand,
+  ensureCloudWorkspaceProject,
   executeCloudDoTurn,
 } from "./doWsRpc.ts";
 
@@ -113,10 +114,12 @@ describe("apps/server Cloudflare DO core runtime", () => {
     }
   });
 
-  it("runs a cloud thread's message to completion within Durable Object SQLite limits", async () => {
+  it("runs a cloud thread's messages within Durable Object SQLite limits until the thread and its project are removed", async () => {
     const { sql, transactionSync } = makeStrictDoSql();
     const runtime = makeDoServerCoreRuntime({ sql, transactionSync });
     const turns: Array<CloudDoTurnIntent> = [];
+    const aborted: Array<string | undefined> = [];
+    const lifecycle: Array<string> = [];
     const ctx: DoWsRpcContext = {
       environmentId: "env-cloud",
       label: "Cloud",
@@ -128,6 +131,11 @@ describe("apps/server Cloudflare DO core runtime", () => {
         getVm: () => Promise.reject(new Error("This turn needs no VM.")),
       }),
       enqueueDurableTurn: (intent) => turns.push(intent),
+      abortRun: async (_threadId, runId) => {
+        aborted.push(runId);
+        return true;
+      },
+      onThreadLifecycle: (event) => lifecycle.push(event.status),
       runTurn: async (input) => {
         await input.onToolExecution?.({
           id: "tool-1",
@@ -179,6 +187,60 @@ describe("apps/server Cloudflare DO core runtime", () => {
           ["assistant", "Done."],
         ],
       );
+
+      // A running and a waiting turn end with their thread, and what the running one still says does not count.
+      const send = (commandId: string) =>
+        dispatchCloudDoCommand(ctx, {
+          type: "message.dispatch",
+          commandId,
+          threadId: "thread-1",
+          text: "go on",
+        });
+      await send("cmd-running");
+      await send("cmd-waiting");
+      const [, running, waiting] = turns;
+      lifecycle.length = 0;
+      await dispatchCloudDoCommand(ctx, {
+        type: "thread.delete",
+        commandId: "cmd-delete-thread",
+        threadId: "thread-1",
+      });
+      await executeCloudDoTurn(ctx, running!);
+      NodeAssert.deepEqual(aborted, [waiting!.runId, running!.runId]);
+      NodeAssert.deepEqual(lifecycle, ["deleted"]);
+      const deleted = await runtime.runPromise(
+        Effect.gen(function* () {
+          const projections = yield* ProjectionStore.ProjectionStoreV2;
+          return yield* projections.getThreadProjection(turns[0]!.threadId);
+        }),
+      );
+      NodeAssert.deepEqual(
+        deleted.runs.map((run) => run.status),
+        ["completed", "interrupted", "interrupted"],
+      );
+      await NodeAssert.rejects(send("cmd-late"), /was deleted/);
+
+      const removeProject = (projectId: string) =>
+        dispatchCloudDoCommand(ctx, {
+          type: "project.delete",
+          commandId: `cmd-delete-${projectId}`,
+          projectId,
+        });
+      await removeProject("project-1");
+      await NodeAssert.rejects(
+        dispatchCloudDoCommand(ctx, {
+          type: "thread.create",
+          commandId: "cmd-late-thread",
+          threadId: "thread-2",
+          projectId: "project-1",
+        }),
+        /was removed/,
+      );
+      // Threads without a project get one, however often that was removed.
+      const first = await ensureCloudWorkspaceProject(ctx);
+      NodeAssert.equal(await ensureCloudWorkspaceProject(ctx), first);
+      await removeProject(first);
+      NodeAssert.notEqual(await ensureCloudWorkspaceProject(ctx), first);
     } finally {
       await runtime.dispose();
     }

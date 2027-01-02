@@ -24,6 +24,7 @@ import {
   OrchestrationV2ShellSnapshotJson,
   OrchestrationV2ThreadProjectionJson,
 } from "@t3tools/contracts/orchestrationV2";
+import { ProjectMutation } from "@t3tools/contracts/project";
 import type {
   ProjectCloneSnapshot,
   ProjectCloneStartResult,
@@ -35,6 +36,8 @@ import type {
   RuntimeMode,
 } from "@t3tools/contracts/providerPolicy";
 import type { ProviderAuthMethod, ProviderAuthState } from "@t3tools/contracts/providerSetup";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
+import { requiredScopesForProjectMutation } from "@t3tools/contracts/settings";
 import type { SourceControlRepositoryInfo } from "@t3tools/contracts/sourceControl";
 import type { DoSqlStorage } from "@t3tools/shared/doSqliteClient";
 import { DurableObject } from "cloudflare:workers";
@@ -50,6 +53,7 @@ import {
   CLOUD_DO_AUTH_DESCRIPTOR,
   dispatchCloudDoCommand,
   DoWsRpcHub,
+  ensureCloudWorkspaceProject,
   executeCloudDoTurn,
   handleDoWsRpcMessage,
   makeCloudDoEnvironmentDescriptor,
@@ -82,6 +86,7 @@ import {
 import {
   buildCloudRepositoryIdentity,
   cloneGitHubRepoIntoVm,
+  deleteCloudProjectRepo,
   discoverCloudSourceControl,
   listCloudGitHubBranches,
   listCloudProjectRepos,
@@ -225,13 +230,28 @@ function parseValidatedScopes(
   return unique;
 }
 
-function requiredScopeForRpcTag(tag: string): AuthEnvironmentScope | null {
+const decodeProjectMutation = Schema.decodeUnknownSync(Schema.toCodecJson(ProjectMutation));
+
+/** Null for a request that nobody may make. What a project mutation needs depends on what it changes. */
+function requiredScopesForRpc(
+  tag: string,
+  payload: unknown,
+): ReadonlyArray<AuthEnvironmentScope> | null {
   try {
-    return requiredScopeForRpcMethod(tag);
+    return tag === WS_METHODS.projectsMutate
+      ? requiredScopesForProjectMutation(decodeProjectMutation(payload))
+      : [requiredScopeForRpcMethod(tag)];
   } catch {
     return null;
   }
 }
+
+/** What becomes of a delegated task when its thread stops. */
+const DELEGATED_TASK_STATES: Partial<Record<DoWsRpcThreadLifecycleEvent["status"], string>> = {
+  idle: "result_available",
+  failed: "failed",
+  deleted: "cancelled",
+};
 
 type CollabRole = "owner" | "collaborate" | "view";
 interface CollabSocketAttachment {
@@ -660,7 +680,6 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
   #scheduledTaskRpcDeps(machine: CloudMachineRow): CloudScheduledTaskRpcDeps {
     return {
       sql: this.#sql,
-      getServerRuntime: () => this.#ensureServerRuntime(),
       getRpcContext: () => this.#makeRpcContext(machine),
       defaultProjectId: "cloud-do-workspace",
       getDefaultModelSelection: () => this.#defaultModelSelection(),
@@ -1347,24 +1366,7 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
     if (!machine || machine.owner !== owner) return { started: false };
     try {
       const rpcCtx = this.#makeRpcContext(machine);
-      const runtime = this.#ensureServerRuntime();
-      const existingProj = await runtime.runPromise(
-        Effect.gen(function* () {
-          const store = yield* ProjectStore.ProjectStoreV2;
-          const all = yield* store.list();
-          return all[0]?.projectId ?? null;
-        }),
-      );
-      const projectId = existingProj ?? "proj-cloud-workspace";
-      if (!existingProj) {
-        await dispatchCloudDoCommand(rpcCtx, {
-          type: "project.create",
-          commandId: `cmd-coord-proj-${crypto.randomUUID().slice(0, 12)}`,
-          projectId,
-          title: "Cloud Workspace",
-          workspaceRoot: "/home/agent/workspace",
-        });
-      }
+      const projectId = await ensureCloudWorkspaceProject(rpcCtx);
       const defaultModel = parseCloudPiModelSlug(input.modelSelection?.model, {
         env: this.env,
         hasCodexOAuth: readCodexAccountLabel(this.#sql) !== null,
@@ -2453,7 +2455,6 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
     await this.#reconcileUndeliveredUserAnswers(machine);
     await runDueCloudScheduledTasks({
       sql: this.#sql,
-      runtime: this.#ensureServerRuntime(),
       rpcCtx: this.#makeRpcContext(machine),
       onScheduledTasksChanged: () => this.#broadcastScheduledTasks(),
     }).catch(() => null);
@@ -2462,7 +2463,8 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
   }
 
   async #notifyDelegatedTaskLifecycle(event: DoWsRpcThreadLifecycleEvent): Promise<void> {
-    if (event.status !== "idle" && event.status !== "failed") return;
+    const nextState = DELEGATED_TASK_STATES[event.status];
+    if (nextState === undefined) return;
     const rows = this.ctx.storage.sql
       .exec<{
         task_id: string;
@@ -2485,8 +2487,8 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
       }),
     );
     const lastAssistant = [...(proj?.messages ?? [])].reverse().find((m) => m.role === "assistant");
-    const summary = lastAssistant?.text ?? (event.status === "failed" ? "(failed)" : "(completed)");
-    const nextState = event.status === "failed" ? "failed" : "result_available";
+    const summary =
+      lastAssistant?.text ?? `(${event.status === "idle" ? "completed" : event.status})`;
     this.ctx.storage.sql.exec(
       "UPDATE d7_cloud_do_delegated_tasks SET work_state = ?, summary = ?, updated_at = ? WHERE task_id = ?",
       nextState,
@@ -2674,6 +2676,16 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
   #emitProjectCloneSnapshot(snapshot: ProjectCloneSnapshot): void {
     this.#projectClones.set(String(snapshot.projectId), snapshot);
     this.#wsHub.broadcastProjectClones([...this.#projectClones.values()]);
+  }
+
+  #forgetProjectRepo(projectId: string): void {
+    this.#cloneAttempts.get(projectId)?.abort();
+    this.#cloneAttempts.delete(projectId);
+    this.#lastCloneRequests.delete(projectId);
+    deleteCloudProjectRepo(this.#sql, projectId);
+    if (this.#projectClones.delete(projectId)) {
+      this.#wsHub.broadcastProjectClones([...this.#projectClones.values()]);
+    }
   }
 
   #startCloneAttempt(projectId: string): AbortController {
@@ -3057,6 +3069,7 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
       sourceControl: this.#sourceControlHandler(machine),
       getProjectRepositoryIdentity: (projectId, workspaceRoot) =>
         this.#getProjectRepositoryIdentity(projectId, workspaceRoot),
+      onProjectDeleted: (projectId) => this.#forgetProjectRepo(projectId),
       getVcsStatus: async (cwd) => {
         const repo = this.#findRepoByCwd(cwd);
         if (!repo) {
@@ -3444,13 +3457,13 @@ export class CloudMachineDO extends DurableObject<AppEnv> {
           Date.now(),
         );
       },
-      checkRpcAccess: (ws, tag) => {
+      checkRpcAccess: (ws, tag, payload) => {
         if (typeof ws.deserializeAttachment !== "function") return true;
         const att = ws.deserializeAttachment() as { grantedScopes?: ReadonlyArray<string> } | null;
         if (!att || !Array.isArray(att.grantedScopes)) return true;
-        const required = requiredScopeForRpcTag(tag);
-        if (!required) return false;
-        return att.grantedScopes.includes(required);
+        const { grantedScopes } = att;
+        const required = requiredScopesForRpc(tag, payload);
+        return required !== null && required.every((scope) => grantedScopes.includes(scope));
       },
       getScheduledTasks: () => this.#listContractScheduledTasks(),
       scheduledTasks: {

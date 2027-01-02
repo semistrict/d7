@@ -26,11 +26,11 @@ import { resolveCloudWorkstreamOrgCaller } from "./cloud-pi-workstream-tools.ts"
 import type { makeDoServerCoreRuntime } from "../../../server/src/cloudflare/doRuntime.ts";
 import {
   dispatchCloudDoCommand,
+  ensureCloudWorkspaceProject,
   emitCloudUserInputQuestion,
   updateCloudUserInputQuestion,
   type DoWsRpcContext,
 } from "../../../server/src/cloudflare/doWsRpc.ts";
-import * as ProjectStore from "../../../server/src/orchestration-v2/ProjectStore.ts";
 import * as ProjectionStore from "../../../server/src/orchestration-v2/ProjectionStore.ts";
 
 export interface CloudPiThreadHost {
@@ -479,32 +479,8 @@ function computeScheduledTaskNextRun(
   return { enabled: 1, nextRunAt: Math.max(target, nowMs + 1_000) };
 }
 
-async function ensureDefaultProjectId(
-  runtime: ReturnType<typeof makeDoServerCoreRuntime>,
-  rpcCtx: DoWsRpcContext,
-): Promise<string> {
-  const existing = await runtime.runPromise(
-    Effect.gen(function* () {
-      const store = yield* ProjectStore.ProjectStoreV2;
-      const all = yield* store.list();
-      return all[0]?.projectId ?? null;
-    }),
-  );
-  if (existing) return existing;
-  const projectId = "proj-cloud-workspace";
-  await dispatchCloudDoCommand(rpcCtx, {
-    type: "project.create",
-    commandId: `cmd-proj-${crypto.randomUUID().slice(0, 12)}`,
-    projectId,
-    title: "Cloud Workspace",
-    workspaceRoot: "/home/agent/workspace",
-  });
-  return projectId;
-}
-
 async function triggerCloudScheduledTask(
   sql: DoSqlStorage,
-  runtime: ReturnType<typeof makeDoServerCoreRuntime>,
   rpcCtx: DoWsRpcContext,
   task: CloudScheduledTaskRow,
   nowMs: number,
@@ -548,7 +524,7 @@ async function triggerCloudScheduledTask(
     }
   }
 
-  const projectId = task.project_id?.trim() || (await ensureDefaultProjectId(runtime, rpcCtx));
+  const projectId = task.project_id?.trim() || (await ensureCloudWorkspaceProject(rpcCtx));
   let modelSelection = rpcCtx.getDefaultModelSelection?.();
   if (task.model_selection_json) {
     try {
@@ -645,7 +621,6 @@ async function triggerCloudScheduledTask(
 
 export interface CloudScheduledTaskRpcDeps {
   readonly sql: DoSqlStorage;
-  readonly getServerRuntime: () => ReturnType<typeof makeDoServerCoreRuntime>;
   readonly getRpcContext: () => DoWsRpcContext;
   readonly defaultProjectId: string;
   readonly getDefaultModelSelection: () => { readonly instanceId: string; readonly model: string };
@@ -902,7 +877,6 @@ export async function runCloudScheduledTaskNowRpc(
   const now = Date.now();
   await triggerCloudScheduledTask(
     deps.sql,
-    deps.getServerRuntime(),
     deps.getRpcContext(),
     task,
     now,
@@ -922,7 +896,6 @@ export async function runCloudScheduledTaskNowRpc(
 /** Runs all due enabled scheduled tasks and returns the next wake timestamp (if any). */
 export async function runDueCloudScheduledTasks(input: {
   readonly sql: DoSqlStorage;
-  readonly runtime: ReturnType<typeof makeDoServerCoreRuntime>;
   readonly rpcCtx: DoWsRpcContext;
   readonly nowMs?: number;
   readonly onScheduledTasksChanged?: () => void;
@@ -936,7 +909,7 @@ export async function runDueCloudScheduledTasks(input: {
     .toArray() as unknown as Array<CloudScheduledTaskRow>;
   for (const task of due) {
     try {
-      await triggerCloudScheduledTask(input.sql, input.runtime, input.rpcCtx, task, now);
+      await triggerCloudScheduledTask(input.sql, input.rpcCtx, task, now);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       const next = computeScheduledTaskNextRun(task, now, true);
@@ -1386,7 +1359,7 @@ export function createCloudPiThreadExtension(host: CloudPiThreadHost): Extension
               );
             }
           }
-          const projectId = await ensureDefaultProjectId(host.getServerRuntime(), rpcCtx);
+          const projectId = await ensureCloudWorkspaceProject(rpcCtx);
           const threadId = `thr-${crypto.randomUUID().slice(0, 12)}`;
           const title = args.title?.trim() || args.prompt.trim().slice(0, 64) || "New Thread";
           const defaultSel = host.getDefaultModelSelection?.();
@@ -1940,7 +1913,7 @@ export function createCloudPiThreadExtension(host: CloudPiThreadHost): Extension
           const rpcCtx = requireRpcContext();
           const parentThreadId =
             host.getActiveThreadId(conversationId) ?? `cloud-thread-${info.environmentId}`;
-          const projectId = await ensureDefaultProjectId(host.getServerRuntime(), rpcCtx);
+          const projectId = await ensureCloudWorkspaceProject(rpcCtx);
           const taskId = `task-${crypto.randomUUID().slice(0, 12)}`;
           const childThreadId = `sub-${crypto.randomUUID().slice(0, 12)}`;
           const title = args.title?.trim() || args.task.trim().slice(0, 64) || "Subagent Task";
@@ -2327,7 +2300,6 @@ export function createCloudPiThreadExtension(host: CloudPiThreadHost): Extension
           const now = Date.now();
           const res = await triggerCloudScheduledTask(
             host.sql,
-            host.getServerRuntime(),
             rpcCtx,
             task,
             now,
