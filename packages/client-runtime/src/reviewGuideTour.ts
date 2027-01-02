@@ -5,6 +5,7 @@ import type {
   PullRequestReviewThread,
 } from "@t3tools/contracts/pullRequest";
 import type {
+  PullRequestReviewGuide,
   PullRequestReviewGuideExcerpt,
   PullRequestReviewGuideResult,
   PullRequestReviewGuideStop,
@@ -293,6 +294,43 @@ export function excerptExpansionOldContents(
   // Synthetic context still needs its own line after an old EOF row.
   if (suffix.length > 0 && oldRows.at(-1)?.endsWith("\n") === false) oldRows.push("\n");
   return [...oldPrefix, ...oldRows, ...suffix].join("");
+}
+
+const KNOWN_PROVIDER_LABELS: Readonly<Record<string, string>> = {
+  codex: "Codex",
+  claudeAgent: "Claude",
+  antigravity: "Antigravity",
+  opencode: "OpenCode",
+  cursor: "Cursor",
+  kiro: "Kiro",
+  muse: "Muse",
+  pi: "Pi",
+};
+
+/** Human-readable label for the agent and model that wrote a review guide. */
+export function formatReviewGuideAgent(
+  guide: Pick<PullRequestReviewGuide, "modelSelection" | "agent">,
+): string {
+  const modelLabel =
+    guide.agent?.modelLabel?.trim() || guide.agent?.model?.trim() || guide.modelSelection.model;
+  const providerKey = guide.agent?.provider?.trim() || guide.modelSelection.instanceId;
+  const providerLabel =
+    guide.agent?.providerLabel?.trim() || KNOWN_PROVIDER_LABELS[providerKey] || undefined;
+  const selectionEffort = guide.modelSelection.options?.find(
+    (option) =>
+      option.id === "reasoningEffort" || option.id === "effort" || option.id === "thought_level",
+  )?.value;
+  const effortRaw =
+    guide.agent?.options?.reasoningEffort ??
+    guide.agent?.options?.effort ??
+    guide.agent?.options?.thought_level ??
+    selectionEffort;
+  const effort = typeof effortRaw === "string" && effortRaw.trim() !== "" ? effortRaw.trim() : null;
+  const base =
+    providerLabel && !modelLabel.toLowerCase().includes(providerLabel.toLowerCase())
+      ? `${providerLabel} · ${modelLabel}`
+      : modelLabel;
+  return effort ? `${base} (${effort})` : base;
 }
 
 export function letterStopNotes(stop: PullRequestReviewGuideStop) {

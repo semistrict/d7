@@ -58,6 +58,7 @@ import { hasDockyardPermission } from "../lib/permissions.ts";
 import type { CloudSession } from "../lib/session.ts";
 import { handleDockyardMemoryRoutes } from "./dockyard-memory-routes.ts";
 import { handleDockyardProjectRoutes } from "./dockyard-project-routes.ts";
+import { handleDockyardReviewGuideRoutes } from "./dockyard-review-guide-routes.ts";
 import { handleDockyardReviewRoutes } from "./dockyard-review-routes.ts";
 import {
   machineStub,
@@ -220,6 +221,9 @@ export async function handleDockyardMultiplayerRoutes(
     canWrite,
     withOverviews: url.searchParams.get("overviews") === "1",
   };
+
+  const reviewGuideResponse = await handleDockyardReviewGuideRoutes(request, env, session);
+  if (reviewGuideResponse) return reviewGuideResponse;
 
   const reviewResponse = await handleDockyardReviewRoutes(request, env, session);
   if (reviewResponse) return reviewResponse;

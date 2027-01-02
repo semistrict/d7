@@ -43,7 +43,9 @@ import {
   useCloudReviewDetail,
   useSupportsServerCloudReviews,
 } from "../../hooks/useThreadCloudReviews";
+import { proseTextQuoteContext } from "@t3tools/client-runtime/pull-request-agent-tasks";
 import { RichText } from "../RichText";
+import { CiteableProseRegion } from "./ProseSelectionScope";
 import { useDockyardContext } from "../cloud/DockyardOrgSwitcher";
 import { WorkstreamItemContextChip } from "../cloud/multiplayer/WorkstreamContextChip";
 import {
@@ -52,7 +54,8 @@ import {
   submitCloudReview,
   triageCloudReview,
 } from "../cloud/multiplayer/multiplayerApi";
-import { cn } from "../../lib/utils";
+import { reviewCommentFromRecord } from "../../lib/composerContextRecords";
+import { cn, randomUUID } from "../../lib/utils";
 import { environmentPresentations } from "../../state/presentation";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -399,6 +402,7 @@ export function CloudReviewDetailDialog({
   const [showHistory, setShowHistory] = useState(false);
   const [verdict, setVerdict] = useState<CloudReviewSubmissionVerdict>("comment");
   const [submitComment, setSubmitComment] = useState("");
+  const [panelViewport, setPanelViewport] = useState<HTMLDivElement | null>(null);
 
   const activeReview = detail ?? review;
   const { codeFindings, deviationFindings } = partitionCloudFindings(activeReview.findings);
@@ -638,309 +642,327 @@ export function CloudReviewDetailDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <DialogPanel>
-          <div className="flex flex-col gap-3">
-            {activeReview.summary ? (
-              <RichText
-                text={activeReview.summary}
-                className="rounded-lg border border-border/50 bg-muted/30 px-3 py-2 text-xs leading-relaxed text-foreground/85"
-              />
-            ) : null}
+        <DialogPanel viewportRef={setPanelViewport}>
+          <CiteableProseRegion
+            viewport={panelViewport}
+            environmentId={environmentId}
+            buildQuote={({ text, sourceLabel }) =>
+              reviewCommentFromRecord(
+                proseTextQuoteContext({
+                  id: `cloud-review-quote:${activeReview.id}:${randomUUID()}`,
+                  sectionId: `cloud-review:${activeReview.id}`,
+                  // oxlint-disable-next-line t3code/no-untranslated-copy -- context record sent to the agent
+                  title: `Review #${activeReview.number}`,
+                  // oxlint-disable-next-line t3code/no-untranslated-copy -- context record sent to the agent
+                  sourceLabel: sourceLabel || "Review",
+                  quote: text,
+                }),
+              )
+            }
+          >
+            <div className="flex flex-col gap-3">
+              {activeReview.summary ? (
+                <RichText
+                  text={activeReview.summary}
+                  className="rounded-lg border border-border/50 bg-muted/30 px-3 py-2 text-xs leading-relaxed text-foreground/85"
+                />
+              ) : null}
 
-            <div className="flex flex-wrap items-center gap-1.5 border-b border-border/60 pb-2">
-              <Button
-                size="xs"
-                variant={tab === "findings" ? "secondary" : "ghost"}
-                onClick={() => setTab("findings")}
-              >
-                <T>
-                  Findings (<Var>{findingsCount}</Var>)
-                </T>
-              </Button>
-              {hasWalkthrough ? (
+              <div className="flex flex-wrap items-center gap-1.5 border-b border-border/60 pb-2">
                 <Button
                   size="xs"
-                  variant={tab === "walkthrough" ? "secondary" : "ghost"}
-                  onClick={() => setTab("walkthrough")}
+                  variant={tab === "findings" ? "secondary" : "ghost"}
+                  onClick={() => setTab("findings")}
                 >
                   <T>
-                    Walkthrough (<Var>{detail?.walkthrough?.steps.length ?? 0}</Var>)
+                    Findings (<Var>{findingsCount}</Var>)
                   </T>
                 </Button>
-              ) : null}
-              <Button
-                size="xs"
-                variant={tab === "discussion" ? "secondary" : "ghost"}
-                onClick={() => setTab("discussion")}
-              >
-                <T>
-                  Discussion (<Var>{responses.length}</Var>)
-                </T>
-              </Button>
-              {loading ? (
-                <span className="ml-auto inline-flex">
-                  <Spinner aria-hidden />
-                </span>
-              ) : null}
-            </div>
+                {hasWalkthrough ? (
+                  <Button
+                    size="xs"
+                    variant={tab === "walkthrough" ? "secondary" : "ghost"}
+                    onClick={() => setTab("walkthrough")}
+                  >
+                    <T>
+                      Walkthrough (<Var>{detail?.walkthrough?.steps.length ?? 0}</Var>)
+                    </T>
+                  </Button>
+                ) : null}
+                <Button
+                  size="xs"
+                  variant={tab === "discussion" ? "secondary" : "ghost"}
+                  onClick={() => setTab("discussion")}
+                >
+                  <T>
+                    Discussion (<Var>{responses.length}</Var>)
+                  </T>
+                </Button>
+                {loading ? (
+                  <span className="ml-auto inline-flex">
+                    <Spinner aria-hidden />
+                  </span>
+                ) : null}
+              </div>
 
-            {tab === "findings" ? (
-              findingsCount > 0 ? (
-                <div className="flex flex-col gap-3">
-                  {deviationFindings.length > 0 ? (
-                    <div className="flex flex-col gap-2">
-                      <h4 className="text-xs font-medium text-warning-foreground">
-                        <T>
-                          Deviations from user guidance (<Var>{deviationFindings.length}</Var>)
-                        </T>
-                      </h4>
-                      <ul className="m-0 flex list-none flex-col gap-2 p-0">
-                        {deviationFindings.map((finding) => (
-                          <FindingDetailCard
-                            key={finding.id}
-                            finding={finding}
-                            workstreamId={activeReview.workstreamId}
-                            canOperate={canOperate}
-                            busy={busy}
-                            onQuickAction={(id, action) => void handleQuickAction(id, action)}
-                            onReopen={(id) => void handleReopenFinding(id)}
-                            onReply={handleReplyFinding}
-                          />
-                        ))}
-                      </ul>
-                    </div>
-                  ) : null}
-                  {codeFindings.length > 0 ? (
-                    <div className="flex flex-col gap-2">
-                      {deviationFindings.length > 0 ? (
-                        <h4 className="text-xs font-medium text-muted-foreground">
+              {tab === "findings" ? (
+                findingsCount > 0 ? (
+                  <div className="flex flex-col gap-3">
+                    {deviationFindings.length > 0 ? (
+                      <div className="flex flex-col gap-2">
+                        <h4 className="text-xs font-medium text-warning-foreground">
                           <T>
-                            Code findings (<Var>{codeFindings.length}</Var>)
+                            Deviations from user guidance (<Var>{deviationFindings.length}</Var>)
                           </T>
                         </h4>
-                      ) : null}
-                      <ul className="m-0 flex list-none flex-col gap-2 p-0">
-                        {codeFindings.map((finding) => (
-                          <FindingDetailCard
-                            key={finding.id}
-                            finding={finding}
-                            workstreamId={activeReview.workstreamId}
-                            canOperate={canOperate}
-                            busy={busy}
-                            onQuickAction={(id, action) => void handleQuickAction(id, action)}
-                            onReopen={(id) => void handleReopenFinding(id)}
-                            onReply={handleReplyFinding}
-                          />
-                        ))}
-                      </ul>
-                    </div>
-                  ) : null}
-                </div>
-              ) : (
-                <div className="flex items-center gap-2 rounded-lg border border-border/50 bg-muted/25 px-3 py-4 text-xs text-muted-foreground">
-                  <CheckCircle2Icon aria-hidden className="size-4 text-success" />
-                  {activeReview.state === "requested" || activeReview.state === "in_progress" ? (
-                    <T>Review is still in progress.</T>
-                  ) : (
-                    <T>No findings reported.</T>
-                  )}
-                </div>
-              )
-            ) : null}
-
-            {tab === "walkthrough" && detail?.walkthrough ? (
-              <div className="flex flex-col gap-3">
-                {detail.walkthrough.overview ? (
-                  <p
-                    className="text-xs leading-relaxed text-foreground/85"
-                    dir={textDirection(detail.walkthrough.overview)}
-                  >
-                    {detail.walkthrough.overview}
-                  </p>
-                ) : null}
-                {detail.walkthrough.steps.map((step) => (
-                  <div
-                    key={step.index}
-                    className="rounded-lg border border-border/60 bg-card/50 p-3"
-                  >
-                    <div className="flex items-center gap-2">
-                      <Badge variant="outline" size="sm">
-                        {step.index}
-                      </Badge>
-                      <RichText text={step.title} inline className="text-sm font-medium" />
-                      <Badge variant="secondary" size="sm">
-                        {step.kind}
-                      </Badge>
-                    </div>
-                    {step.narrative ? (
-                      <RichText
-                        text={step.narrative}
-                        className="mt-1.5 text-xs leading-relaxed text-muted-foreground"
-                      />
+                        <ul className="m-0 flex list-none flex-col gap-2 p-0">
+                          {deviationFindings.map((finding) => (
+                            <FindingDetailCard
+                              key={finding.id}
+                              finding={finding}
+                              workstreamId={activeReview.workstreamId}
+                              canOperate={canOperate}
+                              busy={busy}
+                              onQuickAction={(id, action) => void handleQuickAction(id, action)}
+                              onReopen={(id) => void handleReopenFinding(id)}
+                              onReply={handleReplyFinding}
+                            />
+                          ))}
+                        </ul>
+                      </div>
                     ) : null}
-                    {step.hunks.length > 0 ? (
-                      <div className="mt-2 flex flex-col gap-1.5">
-                        {step.hunks.map((hunk) => (
-                          <div
-                            key={`${step.index}:${hunk.hunkId}`}
-                            className="rounded-md border border-border/50 bg-muted/30 p-2"
-                          >
-                            <div className="flex flex-wrap items-center gap-2 font-mono text-2xs text-muted-foreground">
-                              <span>{hunk.hunkId}</span>
-                              {hunk.path ? <span dir="ltr">{hunk.path}</span> : null}
-                              {hunk.startLine ? (
-                                <span dir="ltr">
-                                  L{hunk.startLine}
-                                  {hunk.endLine && hunk.endLine > hunk.startLine
-                                    ? `-${hunk.endLine}`
-                                    : ""}
-                                </span>
-                              ) : null}
-                            </div>
-                            {hunk.note ? (
-                              <RichText
-                                text={hunk.note}
-                                className="mt-1 text-xs text-foreground/80"
-                              />
-                            ) : null}
-                            {hunk.diff ? (
-                              <pre
-                                dir="ltr"
-                                className="mt-1.5 max-h-56 overflow-auto whitespace-pre font-mono text-2xs leading-relaxed text-foreground/85"
-                              >
-                                {hunk.diff}
-                              </pre>
-                            ) : null}
-                          </div>
-                        ))}
+                    {codeFindings.length > 0 ? (
+                      <div className="flex flex-col gap-2">
+                        {deviationFindings.length > 0 ? (
+                          <h4 className="text-xs font-medium text-muted-foreground">
+                            <T>
+                              Code findings (<Var>{codeFindings.length}</Var>)
+                            </T>
+                          </h4>
+                        ) : null}
+                        <ul className="m-0 flex list-none flex-col gap-2 p-0">
+                          {codeFindings.map((finding) => (
+                            <FindingDetailCard
+                              key={finding.id}
+                              finding={finding}
+                              workstreamId={activeReview.workstreamId}
+                              canOperate={canOperate}
+                              busy={busy}
+                              onQuickAction={(id, action) => void handleQuickAction(id, action)}
+                              onReopen={(id) => void handleReopenFinding(id)}
+                              onReply={handleReplyFinding}
+                            />
+                          ))}
+                        </ul>
                       </div>
                     ) : null}
                   </div>
-                ))}
-              </div>
-            ) : null}
-
-            {tab === "discussion" ? (
-              <div className="flex flex-col gap-3">
-                {responses.length > 0 ? (
-                  <ul className="m-0 flex list-none flex-col gap-2 p-0">
-                    {responses.map((entry) => (
-                      <li
-                        key={entry.id}
-                        className="rounded-lg border border-border/60 bg-card/50 p-2.5 text-xs"
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-2 text-2xs text-muted-foreground">
-                          <span className="font-medium text-foreground/85">
-                            {entry.actorDisplayName ??
-                              entry.actorModel ??
-                              (entry.actorKind === "user" ? gt`User` : gt`Agent`)}
-                          </span>
-                          <div className="flex items-center gap-1.5">
-                            {entry.findingId ? (
-                              <span className="font-mono">
-                                <T>
-                                  Finding F<Var>{entry.findingId}</Var>
-                                </T>
-                              </span>
-                            ) : null}
-                            {entry.verdict ? (
-                              <Badge variant="outline" size="sm">
-                                {cloudReviewVerdictLabel(entry.verdict, m)}
-                              </Badge>
-                            ) : null}
-                          </div>
-                        </div>
-                        <RichText
-                          text={entry.body}
-                          className="mt-1 leading-relaxed text-foreground/90"
-                        />
-                      </li>
-                    ))}
-                  </ul>
                 ) : (
-                  <p className="text-xs text-muted-foreground">
-                    <T>No review comments yet.</T>
-                  </p>
-                )}
-
-                {canOperate ? (
-                  <div className="flex flex-col gap-2 rounded-lg border border-border/60 bg-muted/25 p-3">
-                    <Textarea
-                      size="sm"
-                      placeholder={gt`Write review feedback to send to the thread…`}
-                      value={submitComment}
-                      onChange={(event) => setSubmitComment(event.target.value)}
-                      rows={3}
-                    />
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <Select
-                        value={verdict}
-                        onValueChange={(value) => {
-                          if (
-                            value === "comment" ||
-                            value === "request_changes" ||
-                            value === "approve"
-                          ) {
-                            setVerdict(value);
-                          }
-                        }}
-                      >
-                        <SelectTrigger size="sm" aria-label={gt`Review verdict`}>
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectPopup>
-                          <SelectItem value="comment">{gt`Comment`}</SelectItem>
-                          <SelectItem value="request_changes">{gt`Request changes`}</SelectItem>
-                          <SelectItem value="approve">{gt`Approve`}</SelectItem>
-                        </SelectPopup>
-                      </Select>
-                      <Button
-                        size="sm"
-                        disabled={
-                          busy || (verdict === "comment" && submitComment.trim().length === 0)
-                        }
-                        onClick={() => void handleSubmitReview()}
-                      >
-                        <SendIcon aria-hidden className="size-3.5" />
-                        <T>Submit review</T>
-                      </Button>
-                    </div>
+                  <div className="flex items-center gap-2 rounded-lg border border-border/50 bg-muted/25 px-3 py-4 text-xs text-muted-foreground">
+                    <CheckCircle2Icon aria-hidden className="size-4 text-success" />
+                    {activeReview.state === "requested" || activeReview.state === "in_progress" ? (
+                      <T>Review is still in progress.</T>
+                    ) : (
+                      <T>No findings reported.</T>
+                    )}
                   </div>
-                ) : null}
-              </div>
-            ) : null}
+                )
+              ) : null}
 
-            {events.length > 0 ? (
-              <div className="border-t border-border/50 pt-2">
-                <button
-                  type="button"
-                  aria-expanded={showHistory}
-                  onClick={() => setShowHistory((prev) => !prev)}
-                  className="flex cursor-pointer items-center gap-1.5 text-2xs font-medium text-muted-foreground hover:text-foreground"
-                >
-                  {showHistory ? (
-                    <ChevronDownIcon aria-hidden className="size-3.5" />
+              {tab === "walkthrough" && detail?.walkthrough ? (
+                <div className="flex flex-col gap-3">
+                  {detail.walkthrough.overview ? (
+                    <p
+                      className="text-xs leading-relaxed text-foreground/85"
+                      dir={textDirection(detail.walkthrough.overview)}
+                    >
+                      {detail.walkthrough.overview}
+                    </p>
+                  ) : null}
+                  {detail.walkthrough.steps.map((step) => (
+                    <div
+                      key={step.index}
+                      className="rounded-lg border border-border/60 bg-card/50 p-3"
+                    >
+                      <div className="flex items-center gap-2">
+                        <Badge variant="outline" size="sm">
+                          {step.index}
+                        </Badge>
+                        <RichText text={step.title} inline className="text-sm font-medium" />
+                        <Badge variant="secondary" size="sm">
+                          {step.kind}
+                        </Badge>
+                      </div>
+                      {step.narrative ? (
+                        <RichText
+                          text={step.narrative}
+                          className="mt-1.5 text-xs leading-relaxed text-muted-foreground"
+                        />
+                      ) : null}
+                      {step.hunks.length > 0 ? (
+                        <div className="mt-2 flex flex-col gap-1.5">
+                          {step.hunks.map((hunk) => (
+                            <div
+                              key={`${step.index}:${hunk.hunkId}`}
+                              className="rounded-md border border-border/50 bg-muted/30 p-2"
+                            >
+                              <div className="flex flex-wrap items-center gap-2 font-mono text-2xs text-muted-foreground">
+                                <span>{hunk.hunkId}</span>
+                                {hunk.path ? <span dir="ltr">{hunk.path}</span> : null}
+                                {hunk.startLine ? (
+                                  <span dir="ltr">
+                                    L{hunk.startLine}
+                                    {hunk.endLine && hunk.endLine > hunk.startLine
+                                      ? `-${hunk.endLine}`
+                                      : ""}
+                                  </span>
+                                ) : null}
+                              </div>
+                              {hunk.note ? (
+                                <RichText
+                                  text={hunk.note}
+                                  className="mt-1 text-xs text-foreground/80"
+                                />
+                              ) : null}
+                              {hunk.diff ? (
+                                <pre
+                                  dir="ltr"
+                                  className="mt-1.5 max-h-56 overflow-auto whitespace-pre font-mono text-2xs leading-relaxed text-foreground/85"
+                                >
+                                  {hunk.diff}
+                                </pre>
+                              ) : null}
+                            </div>
+                          ))}
+                        </div>
+                      ) : null}
+                    </div>
+                  ))}
+                </div>
+              ) : null}
+
+              {tab === "discussion" ? (
+                <div className="flex flex-col gap-3">
+                  {responses.length > 0 ? (
+                    <ul className="m-0 flex list-none flex-col gap-2 p-0">
+                      {responses.map((entry) => (
+                        <li
+                          key={entry.id}
+                          className="rounded-lg border border-border/60 bg-card/50 p-2.5 text-xs"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-2xs text-muted-foreground">
+                            <span className="font-medium text-foreground/85">
+                              {entry.actorDisplayName ??
+                                entry.actorModel ??
+                                (entry.actorKind === "user" ? gt`User` : gt`Agent`)}
+                            </span>
+                            <div className="flex items-center gap-1.5">
+                              {entry.findingId ? (
+                                <span className="font-mono">
+                                  <T>
+                                    Finding F<Var>{entry.findingId}</Var>
+                                  </T>
+                                </span>
+                              ) : null}
+                              {entry.verdict ? (
+                                <Badge variant="outline" size="sm">
+                                  {cloudReviewVerdictLabel(entry.verdict, m)}
+                                </Badge>
+                              ) : null}
+                            </div>
+                          </div>
+                          <RichText
+                            text={entry.body}
+                            className="mt-1 leading-relaxed text-foreground/90"
+                          />
+                        </li>
+                      ))}
+                    </ul>
                   ) : (
-                    <ChevronRightIcon aria-hidden className="size-3.5" />
+                    <p className="text-xs text-muted-foreground">
+                      <T>No review comments yet.</T>
+                    </p>
                   )}
-                  <HistoryIcon aria-hidden className="size-3" />
-                  <T>
-                    Event history (<Var>{events.length}</Var>)
-                  </T>
-                </button>
-                {showHistory ? (
-                  <ul className="mt-1.5 flex list-none flex-col gap-1 p-0 text-2xs text-muted-foreground">
-                    {events.map((ev) => (
-                      <li key={ev.id} className="flex items-baseline gap-2">
-                        <span className="shrink-0 font-mono opacity-70">#{ev.id}</span>
-                        <RichText text={ev.summary} inline />
-                      </li>
-                    ))}
-                  </ul>
-                ) : null}
-              </div>
-            ) : null}
-          </div>
+
+                  {canOperate ? (
+                    <div className="flex flex-col gap-2 rounded-lg border border-border/60 bg-muted/25 p-3">
+                      <Textarea
+                        size="sm"
+                        placeholder={gt`Write review feedback to send to the thread…`}
+                        value={submitComment}
+                        onChange={(event) => setSubmitComment(event.target.value)}
+                        rows={3}
+                      />
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <Select
+                          value={verdict}
+                          onValueChange={(value) => {
+                            if (
+                              value === "comment" ||
+                              value === "request_changes" ||
+                              value === "approve"
+                            ) {
+                              setVerdict(value);
+                            }
+                          }}
+                        >
+                          <SelectTrigger size="sm" aria-label={gt`Review verdict`}>
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectPopup>
+                            <SelectItem value="comment">{gt`Comment`}</SelectItem>
+                            <SelectItem value="request_changes">{gt`Request changes`}</SelectItem>
+                            <SelectItem value="approve">{gt`Approve`}</SelectItem>
+                          </SelectPopup>
+                        </Select>
+                        <Button
+                          size="sm"
+                          disabled={
+                            busy || (verdict === "comment" && submitComment.trim().length === 0)
+                          }
+                          onClick={() => void handleSubmitReview()}
+                        >
+                          <SendIcon aria-hidden className="size-3.5" />
+                          <T>Submit review</T>
+                        </Button>
+                      </div>
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+
+              {events.length > 0 ? (
+                <div className="border-t border-border/50 pt-2">
+                  <button
+                    type="button"
+                    aria-expanded={showHistory}
+                    onClick={() => setShowHistory((prev) => !prev)}
+                    className="flex cursor-pointer items-center gap-1.5 text-2xs font-medium text-muted-foreground hover:text-foreground"
+                  >
+                    {showHistory ? (
+                      <ChevronDownIcon aria-hidden className="size-3.5" />
+                    ) : (
+                      <ChevronRightIcon aria-hidden className="size-3.5" />
+                    )}
+                    <HistoryIcon aria-hidden className="size-3" />
+                    <T>
+                      Event history (<Var>{events.length}</Var>)
+                    </T>
+                  </button>
+                  {showHistory ? (
+                    <ul className="mt-1.5 flex list-none flex-col gap-1 p-0 text-2xs text-muted-foreground">
+                      {events.map((ev) => (
+                        <li key={ev.id} className="flex items-baseline gap-2">
+                          <span className="shrink-0 font-mono opacity-70">#{ev.id}</span>
+                          <RichText text={ev.summary} inline />
+                        </li>
+                      ))}
+                    </ul>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
+          </CiteableProseRegion>
         </DialogPanel>
 
         <DialogFooter>

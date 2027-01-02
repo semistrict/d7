@@ -8578,6 +8578,8 @@
   "f747f15315fb3022": "API-Token erstellen",
   "f74bda2f439dc17e": ["Der Zugriff dieses Geräts auf ", ["host"], " wurde widerrufen. Kopple es erneut mit einem neuen Kopplungslink von ", ["host"], "."],
   "f75fe39cf2fda5b5": [["count", "plural", { "one": ["durch ", ["count"], " Datei"], "other": ["durch ", ["count"], " Dateien"] }]],
+  "80364c4babf540dd": ["Verfasst von ", ["author"], " mit ", ["agent"]],
+  "0c64eafb2adc3dad": ["Verfasst mit ", ["agent"]],
   "f77fafdba4d1a4d0": [["label"], " hat das Lesen abgelehnt"],
   "f7824e97228dad3e": "Wird gleich zurückgesetzt",
   "f7847c0b477ec483": ["Diff für ", ["path"], " anzeigen, ", ["additions", "plural", { "one": [["additions"], " Hinzufügung"], "other": [["additions"], " Hinzufügungen"] }], ", ", ["deletions", "plural", { "one": [["deletions"], " Löschung"], "other": [["deletions"], " Löschungen"] }], ", angesehen"],

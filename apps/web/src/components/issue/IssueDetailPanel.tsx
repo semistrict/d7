@@ -74,10 +74,8 @@ import { issueTextQuoteContext } from "@t3tools/client-runtime/pull-request-agen
 import type { ShortcutMatchContext } from "~/keybindings";
 import { reviewCommentFromRecord } from "~/lib/composerContextRecords";
 import { randomUUID } from "~/lib/utils";
-import {
-  ProseSelectionToolbar,
-  type RightPanelSelectionQuoteActions,
-} from "../chat/ProseSelectionToolbar";
+import type { RightPanelSelectionQuoteActions } from "../chat/ProseSelectionToolbar";
+import { CiteableProseRegion } from "../chat/ProseSelectionScope";
 import { PullRequestMetaRow, PullRequestSection } from "../pullRequest/PullRequestSummaryTab";
 import { holdScrollTop } from "../pullRequest/holdLinkedNodeInView";
 import { toastManager } from "../ui/toast";
@@ -1231,26 +1229,26 @@ export function IssueDetailPanel({
         </PullRequestSection>
       </div>
 
-      {selectionQuoteActions ? (
-        <ProseSelectionToolbar
-          viewport={scrollElement}
-          environmentId={environmentId}
-          projectId={reference.projectId}
-          getShortcutContext={getShortcutContext}
-          actions={selectionQuoteActions}
-          buildQuote={({ text, sourceLabel }) =>
-            reviewCommentFromRecord(
-              issueTextQuoteContext({
-                id: `issue-quote:${detail.url}:${randomUUID()}`,
-                key: detail.key,
-                url: detail.url,
-                sourceLabel,
-                quote: text,
-              }),
-            )
-          }
-        />
-      ) : null}
+      <CiteableProseRegion
+        viewport={scrollElement}
+        environmentId={environmentId}
+        projectId={reference.projectId}
+        getShortcutContext={getShortcutContext}
+        actions={selectionQuoteActions}
+        buildQuote={({ text, sourceLabel }) =>
+          reviewCommentFromRecord(
+            issueTextQuoteContext({
+              id: `issue-quote:${detail.url}:${randomUUID()}`,
+              key: detail.key,
+              url: detail.url,
+              sourceLabel,
+              quote: text,
+            }),
+          )
+        }
+      >
+        {null}
+      </CiteableProseRegion>
 
       {detail.capabilities.comment ? (
         <IssueCommentComposer

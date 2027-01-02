@@ -48,6 +48,7 @@ import * as HostPowerMonitor from "./background/HostPowerMonitor.ts";
 import * as KeepAwake from "./background/KeepAwake.ts";
 import * as HostTimeZone from "./scheduling/HostTimeZone.ts";
 import * as HotbedCommands from "./hotbed/HotbedCommands.ts";
+import * as CloudReviewGuides from "./cloud/CloudReviewGuides.ts";
 import * as CloudReviews from "./cloud/CloudReviews.ts";
 import * as ServerConfig from "./config.ts";
 import { withRootRequestSpans, withUntracedRequests } from "./http.ts";
@@ -1207,6 +1208,7 @@ const layerMakeRoutes = Layer.mergeAll(
   // CloudHttp, DockyardProxy, CloudReviews, McpHttpServer, LinkThreadHttp, ThreadHandoff, and WS.
   Layer.provide(
     Layer.mergeAll(
+      CloudReviewGuides.layer,
       CloudReviews.layer,
       ThreadQuestions.layer,
       PeerForwarding.layer,

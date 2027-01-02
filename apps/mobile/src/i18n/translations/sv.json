@@ -8220,6 +8220,8 @@
   "f747f15315fb3022": "Skapa en API-token",
   "f74bda2f439dc17e": ["Den här enhetens åtkomst till ", ["host"], " har återkallats. Parkoppla den igen med en ny parkopplingslänk från ", ["host"], "."],
   "f75fe39cf2fda5b5": [["count", "plural", { "one": ["genom ", ["count"], " fil"], "other": ["genom ", ["count"], " filer"] }]],
+  "80364c4babf540dd": ["Skriven av ", ["author"], " med ", ["agent"]],
+  "0c64eafb2adc3dad": ["Skriven med ", ["agent"]],
   "f77fafdba4d1a4d0": [["label"], " nekade läsningen"],
   "f7824e97228dad3e": "Återställs strax",
   "f7847c0b477ec483": ["Visa diff för ", ["path"], ", ", ["additions"], " tillägg, ", ["deletions", "plural", { "one": [["deletions"], " borttagning"], "other": [["deletions"], " borttagningar"] }], ", visad"],

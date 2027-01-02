@@ -5,6 +5,7 @@ import {
   excerptExpansionOldContents,
   excerptRows,
   fileDiffRows,
+  formatReviewGuideAgent,
   guideDiffFiles,
   letterStopNotes,
   rowsToPatch,
@@ -212,5 +213,31 @@ describe("letterStopNotes", () => {
       [{ line: 2, markers: [{ marker: "B", title: "Old only" }] }],
       [{ line: 2, markers: [{ marker: "A", title: "New only" }] }],
     ]);
+  });
+});
+
+describe("formatReviewGuideAgent", () => {
+  it("formats provider, model label, and effort without duplicating the provider name", () => {
+    expect(
+      formatReviewGuideAgent({
+        modelSelection: { instanceId: "claudeAgent" as never, model: "claude-opus-5-6" },
+        agent: {
+          provider: "claudeAgent",
+          providerLabel: "Claude",
+          model: "claude-opus-5-6",
+          modelLabel: "Claude Opus 5.6",
+          options: { effort: "high" },
+        },
+      }),
+    ).toBe("Claude Opus 5.6 (high)");
+    expect(
+      formatReviewGuideAgent({
+        modelSelection: {
+          instanceId: "codex" as never,
+          model: "gpt-6.3-astra",
+          options: [{ id: "reasoningEffort", value: "medium" }],
+        },
+      }),
+    ).toBe("Codex · gpt-6.3-astra (medium)");
   });
 });

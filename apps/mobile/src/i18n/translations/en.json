@@ -7994,6 +7994,8 @@
   "f747f15315fb3022": "Create an API token",
   "f74bda2f439dc17e": ["This device's access to ", ["host"], " was revoked. Pair it again with a new pairing link from ", ["host"], "."],
   "f75fe39cf2fda5b5": [["count", "plural", { "one": ["through ", ["count"], " file"], "other": ["through ", ["count"], " files"] }]],
+  "80364c4babf540dd": ["Written by ", ["author"], " with ", ["agent"]],
+  "0c64eafb2adc3dad": ["Written with ", ["agent"]],
   "f77fafdba4d1a4d0": [["label"], " refused the read"],
   "f7824e97228dad3e": "Resets momentarily",
   "f7847c0b477ec483": ["View diff for ", ["path"], ", ", ["additions", "plural", { "one": [["additions"], " addition"], "other": [["additions"], " additions"] }], ", ", ["deletions", "plural", { "one": [["deletions"], " deletion"], "other": [["deletions"], " deletions"] }], ", viewed"],

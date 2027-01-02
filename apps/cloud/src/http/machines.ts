@@ -555,8 +555,17 @@ async function extractMachineThreadScopeHints(
     url.pathname === "/api/dockyard/reviews" ||
     url.pathname.startsWith("/api/dockyard/reviews/") ||
     /^\/api\/dockyard\/projects\/[^/]+\/reviews(?:\/|$)/.test(url.pathname);
+  const isReviewGuidesRoute =
+    url.pathname === "/api/dockyard/review-guides" ||
+    url.pathname.startsWith("/api/dockyard/review-guides/");
   const isThreadToolsRoute = url.pathname === DOCKYARD_THREAD_TOOLS_PATH;
-  if (!headerThreadId && !isWorkstreamContextRoute && !isReviewsRoute && !isThreadToolsRoute) {
+  if (
+    !headerThreadId &&
+    !isWorkstreamContextRoute &&
+    !isReviewsRoute &&
+    !isReviewGuidesRoute &&
+    !isThreadToolsRoute
+  ) {
     return null;
   }
 
@@ -567,18 +576,31 @@ async function extractMachineThreadScopeHints(
     (wsPathMatch?.[1] ? safeDecodePathSegment(wsPathMatch[1]) : null) ??
     (url.searchParams.get("workstreamId")?.trim() || null);
   const headerLocalProjectId = request.headers.get("X-D7-Local-Project-Id")?.trim() || null;
-  let localProjectId = url.searchParams.get("projectId")?.trim() || null;
+  let localProjectId =
+    url.searchParams.get("projectId")?.trim() ||
+    url.searchParams.get("localProjectId")?.trim() ||
+    null;
   let fallbackRepoHint = url.searchParams.get("repo")?.trim() || null;
+  if (!fallbackRepoHint && isReviewGuidesRoute) {
+    const host = url.searchParams.get("host")?.trim();
+    const repository = url.searchParams.get("repository")?.trim();
+    if (host && repository) {
+      fallbackRepoHint = `${host}/${repository}`;
+    } else if (repository) {
+      fallbackRepoHint = repository;
+    }
+  }
   const method = request.method.toUpperCase();
   const isCreateRoute = method === "POST" && url.pathname === "/api/dockyard/workstreams";
   let toolCall: ToolCallScope | null = null;
 
   if (
-    method === "POST" &&
-    (isCreateRoute ||
-      url.pathname === "/api/dockyard/tasks/suggest" ||
-      url.pathname === "/api/dockyard/reviews" ||
-      url.pathname === DOCKYARD_THREAD_TOOLS_PATH)
+    (method === "POST" &&
+      (isCreateRoute ||
+        url.pathname === "/api/dockyard/tasks/suggest" ||
+        url.pathname === "/api/dockyard/reviews" ||
+        url.pathname === DOCKYARD_THREAD_TOOLS_PATH)) ||
+    ((method === "PUT" || method === "POST") && isReviewGuidesRoute)
   ) {
     const body = (await request
       .clone()
@@ -606,6 +628,23 @@ async function extractMachineThreadScopeHints(
         }
         if (!fallbackRepoHint && typeof body.repo === "string" && body.repo.trim()) {
           fallbackRepoHint = body.repo.trim();
+        }
+        if (
+          !localProjectId &&
+          typeof body.localProjectId === "string" &&
+          body.localProjectId.trim()
+        ) {
+          localProjectId = body.localProjectId.trim();
+        }
+      } else if (isReviewGuidesRoute) {
+        const host = typeof body.host === "string" ? body.host.trim() : "";
+        const repository = typeof body.repository === "string" ? body.repository.trim() : "";
+        if (!fallbackRepoHint) {
+          if (host && repository) {
+            fallbackRepoHint = `${host}/${repository}`;
+          } else if (repository) {
+            fallbackRepoHint = repository;
+          }
         }
         if (
           !localProjectId &&
@@ -644,10 +683,11 @@ async function extractMachineThreadScopeHints(
       (url.pathname === "/api/dockyard/memories" ||
         url.pathname === "/api/dockyard/memories/import" ||
         url.pathname === "/api/dockyard/projects" ||
-        url.pathname === "/api/dockyard/reviews"));
+        url.pathname === "/api/dockyard/reviews" ||
+        url.pathname === "/api/dockyard/review-guides"));
 
   if (
-    isReviewsRoute &&
+    (isReviewsRoute || isReviewGuidesRoute) &&
     !headerThreadId &&
     !targetThreadId &&
     !requestedWorkstreamId &&
@@ -720,9 +760,13 @@ export async function authenticateMachineSession(
     url.pathname === "/api/dockyard/reviews" ||
     url.pathname.startsWith("/api/dockyard/reviews/") ||
     /^\/api\/dockyard\/projects\/[^/]+\/reviews(?:\/|$)/.test(url.pathname);
-  const explicitOrgId = isReviewsRoute
-    ? request.headers.get("X-D7-Org-Id")?.trim() || url.searchParams.get("orgId")?.trim() || null
-    : null;
+  const isReviewGuidesRoute =
+    url.pathname === "/api/dockyard/review-guides" ||
+    url.pathname.startsWith("/api/dockyard/review-guides/");
+  const explicitOrgId =
+    isReviewsRoute || isReviewGuidesRoute
+      ? request.headers.get("X-D7-Org-Id")?.trim() || url.searchParams.get("orgId")?.trim() || null
+      : null;
 
   if (explicitOrgId) {
     const matchedOrg = cachedOrgs.find((org) => org.orgId === explicitOrgId) ?? null;

@@ -205,3 +205,43 @@ export function issueTextQuoteContext(input: {
     fenceLanguage: "text",
   };
 }
+
+/** A passage quoted from any agent- or user-authored prose surface (reviews, workstreams, etc.). */
+export function proseTextQuoteContext(input: {
+  readonly id: string;
+  readonly sectionId: string;
+  readonly title: string;
+  readonly sourceLabel?: string | undefined;
+  readonly quote: string;
+  readonly comment?: string | undefined;
+}): ReviewCommentContextRecord {
+  const source = normalizeQuoteSourceLabel(input.sourceLabel);
+  const sectionId = clampReviewCommentSectionId(input.sectionId);
+  const filePath = clampReviewCommentShortString(
+    source ? `${input.title} · ${source}` : input.title,
+  );
+  const sectionTitle = clampReviewCommentShortString(filePath);
+  const diff = clampReviewCommentText(input.quote, COMPOSER_CONTEXT_REVIEW_DIFF_MAX_CHARS);
+  const text = clampReviewCommentText(
+    input.comment?.trim() ?? "",
+    COMPOSER_CONTEXT_REVIEW_TEXT_MAX_CHARS,
+  );
+  return {
+    version: 1,
+    kind: "review-comment",
+    contextId: toKindScopedComposerContextId("review-comment", input.id),
+    label: sanitizeComposerContextLabel(
+      textQuoteReviewCommentLabel({ sectionId, filePath, text, diff }),
+      "review-comment",
+    ),
+    sectionId,
+    sectionTitle,
+    filePath,
+    startIndex: 0,
+    endIndex: 0,
+    rangeLabel: "quote",
+    text,
+    diff,
+    fenceLanguage: "text",
+  };
+}

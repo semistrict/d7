@@ -12,7 +12,11 @@ import {
   maintainerEditsChoiceInForce,
   type MaintainerEditsChoice,
 } from "@t3tools/client-runtime/pull-request-editing";
-import { reviewGuideState, stopFilePaths } from "@t3tools/client-runtime/review-guide-tour";
+import {
+  formatReviewGuideAgent,
+  reviewGuideState,
+  stopFilePaths,
+} from "@t3tools/client-runtime/review-guide-tour";
 import { pullRequestReferenceHostTarget } from "@t3tools/client-runtime/change-request-links";
 import {
   pullRequestAuthenticationSettingsProvider,
@@ -217,6 +221,8 @@ type Rows = {
     readonly stopCount: number;
     readonly fileCount: number;
     readonly summary: string;
+    readonly createdBy: string | null;
+    readonly agentLabel: string;
   };
   guideStop: {
     readonly stop: PullRequestReviewGuideStop;
@@ -701,6 +707,8 @@ function guideListItems(state: GuideNoticeInput, resolve: MessageResolver): Arra
       stopCount: guide.stops.length,
       fileCount: new Set(guide.stops.flatMap(stopFilePaths)).size,
       summary: guide.stops[0]?.summary ?? "",
+      createdBy: guide.createdBy?.displayName ?? null,
+      agentLabel: formatReviewGuideAgent(guide),
     },
   });
   guide.stops.forEach((stop, position) =>

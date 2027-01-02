@@ -11644,6 +11644,8 @@
   "dc51df37e4ab575c": "Concluir revisão",
   "ecf7a70f99c95a3a": ["Não foi possível carregar o diff, então faltam trechos: ", { "i": 1, "v": "v" }],
   "b30e4bab74bac872": "Esta alteração não tem arquivos para o tour.",
+  "d75ffbeddf0d80a6": ["Escrito por", " ", { "t": "span", "i": 1, "c": { "t": "bdi", "i": 2, "c": { "i": 3, "v": "v" } } }, " ", "com", " ", { "t": "span", "i": 4, "c": { "t": "bdi", "i": 5, "c": { "i": 6, "v": "v" } } }],
+  "6fe5c007beaa090a": ["Escrito com", " ", { "t": "span", "i": 1, "c": { "t": "bdi", "i": 2, "c": { "i": 3, "v": "v" } } }],
   "8a7fde7c3ead39fc": "Guia de revisão pronto",
   "6d7f7e9d1c304fbf": "O guia de revisão falhou",
   "3c0251c48f1b09b1": "Abrir guia",

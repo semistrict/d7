@@ -257,6 +257,28 @@ const schema = defineSchema({
     default_reviewer_json: nullableText,
     updated_at: v.number(),
   }).index("byProject", ["project_id"]),
+  cloudReviewGuides: defineTable({
+    pr_key: v.string(),
+    host: v.string(),
+    repository: v.string(),
+    number: v.number(),
+    head_sha: v.string(),
+    generated_at: v.string(),
+    guide_json: v.string(),
+    created_by_user_id: v.string(),
+    created_by_display_name: v.string(),
+    created_by_login: nullableText,
+    created_by_avatar_url: nullableText,
+    agent_provider: nullableText,
+    agent_provider_label: nullableText,
+    agent_model: v.string(),
+    agent_model_label: nullableText,
+    revision: v.optional(v.number()),
+    updated_at: v.number(),
+  })
+    .commitOrdered()
+    .index("byPrKey", ["pr_key"])
+    .index("byRepo", ["host", "repository", "number"]),
 });
 
 type Tables = typeof schema.tables;
@@ -277,6 +299,10 @@ export type CloudMemoryRevisionRow = Projection<"cloudMemoryRevisions"> & { id: 
 export type CloudReviewRow = Projection<"cloudReviews"> & { id: string; sync_revision: number };
 export type CloudReviewWalkthroughRow = Projection<"cloudReviewWalkthroughs"> & { id: string };
 export type CloudReviewSettingsRow = Projection<"cloudReviewSettings"> & { id: string };
+export type CloudReviewGuideRow = Projection<"cloudReviewGuides"> & {
+  id: string;
+  sync_revision: number;
+};
 
 // The engine accepts the server builder at runtime but its generic trigger context is narrower.
 const shardSchema = schema as unknown as SchemaLike;

@@ -9055,6 +9055,8 @@
   "f747f15315fb3022": "Utwórz token API",
   "f74bda2f439dc17e": ["Dostęp tego urządzenia do ", ["host"], " został odwołany. Sparuj je ponownie z nowym linkiem parowania z ", ["host"], "."],
   "f75fe39cf2fda5b5": [["count", "plural", { "few": ["przez ", ["count"], " pliki"], "many": ["przez ", ["count"], " plików"], "one": ["przez ", ["count"], " plik"], "other": ["przez ", ["count"], " plików"] }]],
+  "80364c4babf540dd": ["Napisane przez ", ["author"], " przy użyciu ", ["agent"]],
+  "0c64eafb2adc3dad": ["Napisane przy użyciu ", ["agent"]],
   "f77fafdba4d1a4d0": [["label"], " odmówił odczytu"],
   "f7824e97228dad3e": "Resetuje się za chwilę",
   "f7847c0b477ec483": [

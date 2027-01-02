@@ -11,6 +11,10 @@ export interface RichTextProps {
   readonly typed?: boolean | undefined;
   /** Shows machine text, such as an error or a path, exactly as written. Web addresses link. */
   readonly literal?: boolean | undefined;
+  /** Overrides automatic selection citation inside a `CiteableProseRegion`. */
+  readonly citeable?: boolean | undefined;
+  /** Label shown on citations captured from this text block. */
+  readonly quoteSourceLabel?: string | undefined;
   readonly environmentId?: EnvironmentId | undefined;
   readonly className?: string | undefined;
 }
