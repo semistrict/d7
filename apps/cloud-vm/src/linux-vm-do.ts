@@ -91,6 +91,11 @@ const VM_MEMORY_MIB = 48;
 const SWAP_SIZE_BYTES = 512 * 1024 * 1024;
 /** How much of the disk stays in SQLite, which is far faster than R2. An object may have 10 GB. */
 const DISK_CACHE_BYTES = 4 * 1024 ** 3;
+/**
+ * And how much of what was read from R2, in MiB before compression. What git reads of a repository
+ * with 42,000 files is some 400, and a fork has that of every project ready for its thread.
+ */
+const MAX_CACHED_PARTS = 2048;
 const CLADEFS_L1_CACHE_BYTES = 4 * 1024 * 1024;
 const MAX_WRITE_FILE_BYTES = 16 * 1024 * 1024;
 const DEFAULT_MAX_READ_BYTES = 1024 * 1024;
@@ -345,7 +350,7 @@ export class LinuxVmDO extends DurableObject<LinuxVmEnv> {
         wasmModule: cladefsWasmMod,
         bucket: this.env.WORKSPACE_DISK as unknown as CladefsR2Bucket,
         masterKeysText: masterKey,
-        partCache: createDoSqlitePartCache(rawSql),
+        partCache: createDoSqlitePartCache(rawSql, { maxParts: MAX_CACHED_PARTS }),
         cellId: identity.cellId,
         sizeBytes: DATA_DISK_SIZE_BYTES,
         holder: identity.holderId,
