@@ -212,6 +212,28 @@ describe("resolveAnyPullRequestPreviewTarget", () => {
       },
     });
   });
+
+  it("skips a disconnected preferred machine in favor of a connected machine", () => {
+    const offlinePreferred = project("offline-repo", local, "github.com/acme/app");
+    expect(
+      resolveAnyPullRequestPreviewTarget({
+        url,
+        projects: [offlinePreferred, remoteRepo],
+        configLoaded: (candidate) => candidate === remote,
+        preferredEnvironmentIds: [local],
+        primaryEnvironmentId: local,
+        lendHostProject: true,
+      }),
+    ).toEqual({
+      environmentId: remote,
+      input: {
+        projectId: remoteRepo.id,
+        host: "github.com",
+        repository: "acme/app",
+        number: 42,
+      },
+    });
+  });
 });
 
 describe("projectChangeRequestUrl", () => {

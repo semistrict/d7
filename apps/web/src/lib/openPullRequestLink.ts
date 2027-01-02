@@ -76,10 +76,22 @@ export function usePullRequestPreviewTarget(
   }
   const connected = new Set(connectedEnvironmentIds);
   const serverConfigs = appAtomRegistry.get(environmentServerConfigsAtom);
+  const connectedMatch =
+    connected.size === 0
+      ? null
+      : resolveAnyPullRequestPreviewTarget({
+          url,
+          projects,
+          configLoaded: (candidate) => connected.has(candidate),
+          preferredEnvironmentIds: options?.preferredEnvironmentIds,
+          primaryEnvironmentId,
+          lendHostProject,
+        });
+  if (connectedMatch !== null) return connectedMatch;
   return resolveAnyPullRequestPreviewTarget({
     url,
     projects,
-    configLoaded: (candidate) => connected.has(candidate) || serverConfigs.has(candidate),
+    configLoaded: (candidate) => serverConfigs.has(candidate),
     preferredEnvironmentIds: options?.preferredEnvironmentIds,
     primaryEnvironmentId,
     lendHostProject,
