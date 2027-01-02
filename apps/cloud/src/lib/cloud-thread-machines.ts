@@ -120,9 +120,13 @@ export class CloudThreadMachines {
 
   /**
    * Has a machine with the root's files started for the next new thread. Until it has, which a large
-   * change to the root can delay by minutes, threads get the one with the files from before.
+   * change to the root can delay by minutes, threads get the one with the files from before. Then
+   * `warm` has it do `work`, one after the other, while it is a spare one.
    */
-  async prepareSpare(): Promise<void> {
+  async prepareSpare<T>(
+    work: Iterable<T>,
+    warm: (machine: LinuxVmDoStub, item: T) => Promise<void>,
+  ): Promise<void> {
     const spares = this.#spares();
     const heads = JSON.stringify(this.#rootHeads());
     const { machine } =
@@ -134,6 +138,10 @@ export class CloudThreadMachines {
       machine,
     );
     await this.destroyDeleted();
+    for (const item of work) {
+      if (!this.#spares().some((spare) => spare.machine === machine)) return;
+      await warm(this.#stub(machine), item);
+    }
   }
 
   /** At once. It is destroyed with `destroyDeleted`, or with the next machine that is. */

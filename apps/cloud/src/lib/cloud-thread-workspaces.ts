@@ -10,6 +10,7 @@ import {
   normalizeCloudCloneDestinationPath,
   readCloudProjectRepoByProjectId,
   updateRootCheckout,
+  warmCheckout,
   type CloudProjectRepoRow,
 } from "./cloud-github-clone.ts";
 import { CloudThreadMachines } from "./cloud-thread-machines.ts";
@@ -174,8 +175,11 @@ export class CloudThreadWorkspaces {
     this.#spareWork = this.#spareWork
       .then(async () => {
         this.#spareRequested = false;
-        if (this.#unlinked || listCloudProjectRepos(this.#deps.sql).length === 0) return;
-        await this.#machines.prepareSpare();
+        const repos = listCloudProjectRepos(this.#deps.sql);
+        if (this.#unlinked || repos.length === 0) return;
+        await this.#machines.prepareSpare(repos, (machine, repo) =>
+          warmCheckout(this.#deps.exec(machine), repo),
+        );
       })
       .catch((error) => console.warn(`[cloud-thread-workspaces] ${String(error)}`));
     this.#deps.background(this.#spareWork);

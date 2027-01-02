@@ -686,6 +686,16 @@ export async function checkRootHeads(vm: DoAgentToolExec, sql: DoSqlStorage): Pr
   }
 }
 
+/**
+ * Has a new fork get what git needs to know about the checkout's files, so that the first commands
+ * of its thread don't wait for that. Leaves no lock if it is cut off.
+ */
+export async function warmCheckout(vm: DoAgentToolExec, repo: CloudProjectRepoRow): Promise<void> {
+  await vm.exec("git", ["--no-optional-locks", "-C", repo.repo_root, "status", "--porcelain"], {
+    timeout: CLONE_TIMEOUT_MS,
+  });
+}
+
 const NO_CHECKOUT = 3;
 const MOVE_TO_WORKTREE = `set -e
 [ ! -e "$2" ] || exit 0
@@ -693,12 +703,19 @@ const MOVE_TO_WORKTREE = `set -e
 mkdir -p -- "$(dirname -- "$2")"
 mv -- "$1" "$2"`;
 
-// Nothing else runs in a new fork, and what it has in the checkout is not the thread's work.
+// Nothing else runs in a new fork, and what it has in the checkout is not the thread's work. $4 is
+// the branch that is checked out as GitHub has it, if so: a new branch from there changes no files,
+// and `git checkout` would still look at each of them, which takes a minute in a large repository.
 const CHECK_OUT_BRANCH = `set -e
 cd -- "$1"
 find .git -name '*.lock' -type f -delete
 from=$3
 [ "$3" = "$2" ] || git ls-remote --exit-code origin "refs/heads/$3" >/dev/null || { [ $? = 2 ]; from=$2; }
+if [ "$from" = "$4" ]; then
+  git update-ref "refs/heads/$3" HEAD
+  git symbolic-ref HEAD "refs/heads/$3"
+  exit
+fi
 git remote set-branches --add origin "$from"
 git fetch --quiet --depth=1 origin "$from"
 track=--track
@@ -738,11 +755,12 @@ export async function createWorktree(
   if (isMissing) await cloneProject(checkout, worktreePath);
   else succeed(moved);
   const isOld = !isMissing && (head === null || head !== latest);
-  if (isOld || branch !== defaultBranch) {
+  const checkedOut = isOld ? "" : defaultBranch;
+  if (branch !== checkedOut) {
     succeed(
       await vm.exec(
         "/bin/bash",
-        ["-c", CHECK_OUT_BRANCH, "checkout", worktreePath, baseRef, branch],
+        ["-c", CHECK_OUT_BRANCH, "checkout", worktreePath, baseRef, branch, checkedOut],
         { timeout: CLONE_TIMEOUT_MS },
       ),
     );

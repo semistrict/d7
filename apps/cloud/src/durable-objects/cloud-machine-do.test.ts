@@ -2686,7 +2686,7 @@ describe("CloudMachineDO", () => {
       },
       async exec(cmd, args, opts) {
         if (cmd === "/bin/bash" && args[1] === "pwd") shellCalls.push(args[1]);
-        if (cmd === "git" || args[1] === "git fetch") {
+        if ((cmd === "git" && args[0] === "clone") || args[1] === "git fetch") {
           gitTokens.push(
             await opts?.githubToken?.("Semistrict/d7"),
             await opts?.githubToken?.("semistrict/other"),

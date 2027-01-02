@@ -80,6 +80,7 @@ describe("CloudThreadWorkspaces", () => {
     await t.workspaces.writeFile("/home/agent/workspace/notes.txt", btoa("all"));
     await t.settle();
     const [spare] = t.forks();
+    expect(spare![1].commands.at(-1)).toContain("-C /home/agent/workspace/app status");
 
     await t.workspaces.writeFile(`${one}/a.txt`, btoa("one"));
     await t.settle();
@@ -112,6 +113,13 @@ describe("CloudThreadWorkspaces", () => {
 
   it("brings the thread's project to the newest commit, and then the root's too", async () => {
     const t = setUp();
+    // Ends with the branch whose newest commit the checkout already has.
+    const checkouts = () =>
+      [...t.machines.values()].flatMap(({ commands }) =>
+        commands
+          .filter((command) => command.includes("git checkout"))
+          .map((it) => it.split(" ").slice(-3)),
+      );
     const commandsOf = (text: string) =>
       [...t.machines].flatMap(([name, { commands }]) =>
         commands.filter((command) => command.includes(text)).map(() => name),
@@ -131,7 +139,10 @@ describe("CloudThreadWorkspaces", () => {
     expect(commandsOf("git checkout")).toHaveLength(1);
 
     await t.workspaces.open(t.addThread("branch", "feature"));
-    expect(commandsOf("git checkout")).toHaveLength(2);
+    expect(checkouts()).toEqual([
+      ["main", "main", ""],
+      ["main", "feature", "main"],
+    ]);
   });
 
   it("checks a project out again in each thread while the root's checkout has work in it", async () => {
