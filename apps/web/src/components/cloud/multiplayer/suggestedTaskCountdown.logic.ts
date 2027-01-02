@@ -197,6 +197,7 @@ export function createSuggestedTaskHoldController<TTask>(options: {
   const retryDelayMs = options.retryDelayMs ?? 400;
   let desired: boolean | null = null;
   let confirmedHold = false;
+  let mayHaveServerHold = false;
   let inFlightTarget: boolean | null = null;
   let flushing = false;
   let finalized = false;
@@ -207,6 +208,9 @@ export function createSuggestedTaskHoldController<TTask>(options: {
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
   let resolveRetryWait: (() => void) | null = null;
   let reportedPending = false;
+
+  const hasHoldToRelease = (): boolean =>
+    confirmedHold || (mayHaveServerHold && latestServerAutoFileAt === null);
 
   const updatePendingState = () => {
     const nextPending =
@@ -258,14 +262,21 @@ export function createSuggestedTaskHoldController<TTask>(options: {
       if (checkFinalized()) break;
       if (disposed && targetPaused) continue;
       if (targetPaused && confirmedHold && latestServerAutoFileAt === null) continue;
-      if (!targetPaused && !confirmedHold) continue;
+      if (!targetPaused && !hasHoldToRelease()) {
+        mayHaveServerHold = false;
+        continue;
+      }
 
+      if (targetPaused) {
+        mayHaveServerHold = true;
+      }
       inFlightTarget = targetPaused;
       const result = await options.sendHold(targetPaused);
       inFlightTarget = null;
 
       if (result.ok) {
         confirmedHold = targetPaused;
+        mayHaveServerHold = targetPaused;
         retryAttempts = 0;
         if (!disposed && !checkFinalized() && result.task !== undefined) {
           options.onHoldConfirmed(result.task);
@@ -275,6 +286,7 @@ export function createSuggestedTaskHoldController<TTask>(options: {
 
       if (result.status === 404 || result.status === 409) {
         confirmedHold = false;
+        mayHaveServerHold = false;
         desired = null;
         break;
       }
@@ -314,13 +326,14 @@ export function createSuggestedTaskHoldController<TTask>(options: {
         }
         return;
       }
-      if (confirmedHold || inFlightTarget === true || desired === true) {
+      if (hasHoldToRelease() || inFlightTarget === true || desired === true) {
         queueDesired(false);
       }
     },
     markFinalized() {
       finalized = true;
       desired = null;
+      mayHaveServerHold = false;
       cancelRetryWait();
       updatePendingState();
     },
@@ -328,7 +341,10 @@ export function createSuggestedTaskHoldController<TTask>(options: {
       disposed = true;
       cancelRetryWait();
       reportedPending = false;
-      if (!checkFinalized() && (confirmedHold || inFlightTarget === true || desired === true)) {
+      if (
+        !checkFinalized() &&
+        (hasHoldToRelease() || inFlightTarget === true || desired === true)
+      ) {
         queueDesired(false);
       }
     },

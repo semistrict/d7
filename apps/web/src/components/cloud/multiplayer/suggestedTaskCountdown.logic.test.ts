@@ -162,6 +162,34 @@ describe("suggestedTaskCountdown.logic", () => {
     });
   });
 
+  it("still releases a queued resume when a pause response is lost after server persistence", async () => {
+    let resolvePause!: (result: { ok: false }) => void;
+    const calls: boolean[] = [];
+    const controller = createSuggestedTaskHoldController<{ id: string }>({
+      sendHold: (paused) => {
+        calls.push(paused);
+        if (paused) {
+          return new Promise((resolve) => {
+            resolvePause = resolve;
+          });
+        }
+        return Promise.resolve({ ok: true, task: { id: "wsi_1" } });
+      },
+      onHoldConfirmed: () => {},
+    });
+
+    controller.sync({ isLocallyHeld: true, serverAutoFileAt: 10_000 });
+    expect(calls).toEqual([true]);
+
+    // Server persisted the pause (WS delivered autoFileAt: null) and the user left before HTTP returned.
+    controller.sync({ isLocallyHeld: false, serverAutoFileAt: null });
+    resolvePause({ ok: false });
+
+    await vi.waitFor(() => {
+      expect(calls).toEqual([true, false]);
+    });
+  });
+
   it("releases a pause that resolves after unmount via the serialized hold queue", async () => {
     let resolvePause!: (result: { ok: true; task: { id: string } }) => void;
     const calls: boolean[] = [];
