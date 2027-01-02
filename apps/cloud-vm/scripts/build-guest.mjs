@@ -1,13 +1,7 @@
-/**
- * Packs the guest that fetch-guest.mjs downloads, and points guest-artifact.json to it.
- *
- *   node scripts/build-guest.mjs <rekernel checkout> <workerGuest> <cladefs checkout> <cladefs_wasm> <archive directory>
- *
- * <workerGuest> is the output of `nix build .#packages.x86_64-linux.workerGuest` in the rekernel
- * checkout. <cladefs_wasm> has that of `bazel build --config=release //crates/cladefs_wasm:web` in the
- * cladefs checkout, made smaller with `wasm-opt -O`. The archive is not uploaded: see the command that
- * is printed.
- */
+// Packs the guest that fetch-guest.mjs downloads, and points guest-artifact.json to it. Arguments:
+// - <workerGuest>: from `nix build .#packages.x86_64-linux.workerGuest` in the rekernel checkout.
+// - <cladefs_wasm>: from `bazel build --config=release //crates/cladefs_wasm:web` in the cladefs
+//   checkout, with its module made smaller by `wasm-opt -O`.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";

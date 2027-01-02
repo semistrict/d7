@@ -706,12 +706,9 @@ const MOVE_TO_WORKTREE = `set -e
 mkdir -p -- "$(dirname -- "$2")"
 mv -- "$1" "$2"`;
 
-// With a depth, git reads the whole repository again, whatever is new. Without one, it gets the commits
-// since those it has. That is every one if it has none of the branch.
-//
-// Nothing else runs in a new fork, and what it has in the checkout is not the thread's work. $4 is
-// the branch that is checked out as GitHub has it, if so: a new branch from there changes no files,
-// and `git checkout` would still look at each of them, which takes a minute in a large repository.
+// Nothing in a new fork's checkout is the thread's work. Large repositories take a minute each for
+// `git checkout`, which looks at every file, and for a fetch with a depth, which reads all of git's
+// objects. So not if $4, the branch that is there as GitHub has it, will do, or to get what is new.
 const CHECK_OUT_BRANCH = `set -e
 cd -- "$1"
 find .git -name '*.lock' -type f -delete
