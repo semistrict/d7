@@ -13,10 +13,12 @@ import {
   SettingsIcon,
 } from "lucide-react";
 import {
+  createContext,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
   type RefObject,
+  use,
   useReducer,
   useRef,
   useState,
@@ -29,14 +31,11 @@ import type { SidebarProjectSnapshot } from "~/sidebarProjectGrouping";
 import { textDirection } from "~/textDirection";
 import { useDockyardContext } from "../cloud/DockyardOrgSwitcher";
 import type { WorkstreamSummary } from "../cloud/multiplayer/multiplayerApi";
-import {
-  isClosedWorkstreamStatus,
-  isNoWorkstreamScopeId,
-  NO_WORKSTREAM_SCOPE_ID,
-} from "@t3tools/client-runtime/workstreams";
+import { isClosedWorkstreamStatus } from "@t3tools/client-runtime/workstreams";
 import { useWorkstreams } from "../cloud/multiplayer/multiplayerLiveStore";
 import { WorkstreamAvatar } from "../cloud/multiplayer/WorkstreamAvatar";
 import { SidebarEnvironmentFilter } from "./SidebarEnvironmentFilter";
+import { SidebarWorkstreamFilter } from "./SidebarWorkstreamFilter";
 import { ProjectRowActions } from "../ProjectComboboxRow";
 import { ProjectEnvironmentBadge } from "../ProjectEnvironmentBadge";
 import { ProjectFavicon } from "../ProjectFavicon";
@@ -48,7 +47,6 @@ import {
   Combobox,
   ComboboxEmpty,
   ComboboxItem,
-  ComboboxListHeading,
   ComboboxPopup,
   ComboboxSearchInput,
   ComboboxTrigger,
@@ -57,28 +55,44 @@ import { TooltipScrollDismissArea } from "../ui/tooltip";
 import { SidebarHeaderIconButton } from "./SidebarThreadHeader";
 
 const ALL_PROJECTS_SCOPE_VALUE = "all";
-const NO_WORKSTREAM_SCOPE_ITEM_VALUE = "no-workstream";
-const WORKSTREAM_SCOPE_ITEM_PREFIX = "workstream:";
 
 const EMPTY_PROJECT_GROUP_MAP: ReadonlyMap<string, SidebarProjectSnapshot> = new Map();
-const EMPTY_WORKSTREAM_MAP: ReadonlyMap<string, WorkstreamSummary> = new Map();
 const EMPTY_WORKSTREAMS: readonly WorkstreamSummary[] = [];
 const EMPTY_STRING_SET: ReadonlySet<string> = new Set();
 
+const ProjectPickerCloseContext = createContext<(() => void) | null>(null);
+
+function SidebarWorkstreamFilterFooter(props: {
+  readonly workstreams: readonly WorkstreamSummary[];
+  readonly activeWorkstreamScope: WorkstreamSummary | null;
+  readonly isNoWorkstreamScope: boolean;
+  readonly hasActiveWorkstreamScope: boolean;
+  readonly triggerRef: RefObject<HTMLButtonElement | null>;
+  readonly onSetWorkstreamScopeId: (workstreamId: string | null) => void;
+}) {
+  const closePicker = use(ProjectPickerCloseContext);
+  return (
+    <SidebarWorkstreamFilter
+      workstreams={props.workstreams}
+      activeWorkstreamScope={props.activeWorkstreamScope}
+      isNoWorkstreamScope={props.isNoWorkstreamScope}
+      onSelectWorkstreamScopeId={(nextWorkstreamId, event) => {
+        if (nextWorkstreamId !== null || props.hasActiveWorkstreamScope) {
+          props.onSetWorkstreamScopeId(nextWorkstreamId);
+        }
+        closePicker?.();
+        if (event.detail === 0) {
+          queueMicrotask(() => {
+            props.triggerRef.current?.focus();
+          });
+        }
+      }}
+    />
+  );
+}
+
 function identityKey(value: string) {
   return value;
-}
-
-function workstreamScopeItemKey(workstreamId: string) {
-  return `${WORKSTREAM_SCOPE_ITEM_PREFIX}${workstreamId}`;
-}
-
-function isWorkstreamScopeItemKey(key: string) {
-  return key.startsWith(WORKSTREAM_SCOPE_ITEM_PREFIX);
-}
-
-function isWorkstreamSectionItemKey(key: string) {
-  return key === NO_WORKSTREAM_SCOPE_ITEM_VALUE || isWorkstreamScopeItemKey(key);
 }
 
 function ProjectScopeRowIcon(props: {
@@ -112,12 +126,6 @@ export interface SidebarProjectScopeMenuProps extends ProjectPickerProps, Projec
   readonly scopedProjectGroups: readonly SidebarProjectSnapshot[];
   readonly activeWorkstreamScope: WorkstreamSummary | null;
   readonly isNoWorkstreamScope: boolean;
-  readonly onSetWorkstreamScopeId: (workstreamId: string | null) => void;
-}
-
-interface WorkstreamScopeOptions {
-  readonly workstreams: readonly WorkstreamSummary[];
-  readonly activeWorkstreamScopeId: string | null;
   readonly onSetWorkstreamScopeId: (workstreamId: string | null) => void;
 }
 
@@ -184,15 +192,14 @@ export function SidebarProjectScopeMenu({
             },
           )}`;
 
+  const hasActiveWorkstreamScope = isNoWorkstreamScope || activeWorkstreamScope !== null;
   const scopeLabel = isNoWorkstreamScope
     ? gt`No workstream`
     : activeWorkstreamScope !== null
       ? gt`Workstream: ${{ title: activeWorkstreamScope.title }}`
       : scopedProjectGroups.length > 0
         ? gt`Projects: ${{ projects: scopedProjectGroups.map((project) => project.displayName).join(", ") }}`
-        : hasWorkstreams
-          ? gt`Workstreams & projects`
-          : gt`Projects`;
+        : gt`Projects`;
   return (
     <ProjectPicker
       scopeGroups={scopeGroups}
@@ -200,28 +207,32 @@ export function SidebarProjectScopeMenu({
       environmentMachineById={environmentMachineById}
       showProjectEnvironments={showProjectEnvironments}
       scope={scope}
-      workstreamScope={
-        hasWorkstreams
-          ? {
-              workstreams: filterWorkstreams,
-              activeWorkstreamScopeId: isNoWorkstreamScope
-                ? NO_WORKSTREAM_SCOPE_ID
-                : (activeWorkstreamScope?.id ?? null),
-              onSetWorkstreamScopeId,
-            }
-          : undefined
-      }
+      hasExternalScope={hasActiveWorkstreamScope}
       footer={
-        showEnvironmentFilter ? (
-          <SidebarEnvironmentFilter
-            label={environmentLabel}
-            selectedCount={selected.length}
-            environments={environments}
-            excludedEnvironmentIds={excludedEnvironmentIds}
-            machineByEnvironmentId={environmentMachineById}
-            primaryEnvironmentId={primaryEnvironmentId}
-            onChange={onChangeEnvironmentFilter}
-          />
+        hasWorkstreams || showEnvironmentFilter ? (
+          <>
+            {hasWorkstreams ? (
+              <SidebarWorkstreamFilterFooter
+                workstreams={filterWorkstreams}
+                activeWorkstreamScope={activeWorkstreamScope}
+                isNoWorkstreamScope={isNoWorkstreamScope}
+                hasActiveWorkstreamScope={hasActiveWorkstreamScope}
+                triggerRef={triggerRef}
+                onSetWorkstreamScopeId={onSetWorkstreamScopeId}
+              />
+            ) : null}
+            {showEnvironmentFilter ? (
+              <SidebarEnvironmentFilter
+                label={environmentLabel}
+                selectedCount={selected.length}
+                environments={environments}
+                excludedEnvironmentIds={excludedEnvironmentIds}
+                machineByEnvironmentId={environmentMachineById}
+                primaryEnvironmentId={primaryEnvironmentId}
+                onChange={onChangeEnvironmentFilter}
+              />
+            ) : null}
+          </>
         ) : null
       }
     >
@@ -297,19 +308,16 @@ export function ProjectPicker({
   primaryEnvironmentId,
   environmentMachineById,
   scope,
-  workstreamScope,
+  hasExternalScope = false,
   onPick,
 }: ProjectPickerProps &
   ProjectPickerSelection & {
     readonly children: ReactNode;
     readonly footer?: ReactNode;
-    readonly workstreamScope?: WorkstreamScopeOptions | undefined;
+    readonly hasExternalScope?: boolean;
   }) {
   const gt = useGT();
   const projectScopeKeys = scope?.projectScopeKeys ?? [];
-  const workstreams = workstreamScope?.workstreams ?? EMPTY_WORKSTREAMS;
-  const activeWorkstreamScopeId = workstreamScope?.activeWorkstreamScopeId ?? null;
-  const hasWorkstreams = workstreamScope !== undefined;
   const [menuState, dispatchMenu] = useReducer(reduceSidebarProjectScopeMenuState, {
     open: false,
     query: "",
@@ -325,21 +333,12 @@ export function ProjectPicker({
   // Keeping string keys available while closed lets Base UI track selectedIndex before open
   // without allocating row maps or search sets.
   const baseKeys: readonly string[] = [
-    ...(hasWorkstreams ? [NO_WORKSTREAM_SCOPE_ITEM_VALUE] : []),
-    ...workstreams.map((workstream) => workstreamScopeItemKey(workstream.id)),
     ...(scope ? [ADD_PROJECT_SCOPE_ITEM_VALUE, ALL_PROJECTS_SCOPE_VALUE] : []),
     ...scopeGroups.map((project) => project.projectKey),
   ];
   const projectGroupByScopeKey: ReadonlyMap<string, SidebarProjectSnapshot> = hasPopupContent
     ? new Map(scopeGroups.map((project) => [project.projectKey, project] as const))
     : EMPTY_PROJECT_GROUP_MAP;
-  const workstreamByScopeKey: ReadonlyMap<string, WorkstreamSummary> = hasPopupContent
-    ? new Map(
-        workstreams.map(
-          (workstream) => [workstreamScopeItemKey(workstream.id), workstream] as const,
-        ),
-      )
-    : EMPTY_WORKSTREAM_MAP;
 
   // Pinning from a row keeps rows in place while the menu is open.
   const orderedKeys = useOrderWhileOpen(baseKeys, identityKey, hasPopupContent);
@@ -348,27 +347,17 @@ export function ProjectPicker({
     ? new Set(projectScopeKeys)
     : EMPTY_STRING_SET;
 
-  const activeWorkstreamKey =
-    activeWorkstreamScopeId === null
-      ? null
-      : isNoWorkstreamScopeId(activeWorkstreamScopeId)
-        ? NO_WORKSTREAM_SCOPE_ITEM_VALUE
-        : workstreamScopeItemKey(activeWorkstreamScopeId);
   const selectedKey = !scope
     ? null
-    : activeWorkstreamKey !== null
-      ? (orderedKeys.find((key) => key === activeWorkstreamKey) ?? null)
-      : projectScopeKeys.length > 1
-        ? null
-        : (orderedKeys.find((key) => key === (projectScopeKeys[0] ?? ALL_PROJECTS_SCOPE_VALUE)) ??
-          ALL_PROJECTS_SCOPE_VALUE);
+    : hasExternalScope || projectScopeKeys.length > 1
+      ? null
+      : (orderedKeys.find((key) => key === (projectScopeKeys[0] ?? ALL_PROJECTS_SCOPE_VALUE)) ??
+        ALL_PROJECTS_SCOPE_VALUE);
 
   const initialSelectedIndex = hasPopupContent
-    ? activeWorkstreamKey !== null
-      ? orderedKeys.indexOf(activeWorkstreamKey)
-      : projectScopeKeys.length > 0
-        ? orderedKeys.indexOf(projectScopeKeys[0]!)
-        : -1
+    ? !hasExternalScope && projectScopeKeys.length > 0
+      ? orderedKeys.indexOf(projectScopeKeys[0]!)
+      : -1
     : -1;
 
   const normalizedQuery = hasPopupContent ? menuState.query.trim().normalize("NFC") : "";
@@ -379,18 +368,6 @@ export function ProjectPicker({
           if (key === ALL_PROJECTS_SCOPE_VALUE || key === ADD_PROJECT_SCOPE_ITEM_VALUE) {
             return false;
           }
-          if (key === NO_WORKSTREAM_SCOPE_ITEM_VALUE) {
-            return baseFilter.contains(gt`No workstream`.normalize("NFC"), normalizedQuery);
-          }
-          if (isWorkstreamScopeItemKey(key)) {
-            const workstream = workstreamByScopeKey.get(key);
-            if (workstream === undefined) return false;
-            return (
-              baseFilter.contains(workstream.title.normalize("NFC"), normalizedQuery) ||
-              (workstream.teamSlug != null &&
-                baseFilter.contains(`@${workstream.teamSlug}`.normalize("NFC"), normalizedQuery))
-            );
-          }
           const project = projectGroupByScopeKey.get(key);
           return (
             project !== undefined &&
@@ -398,25 +375,19 @@ export function ProjectPicker({
           );
         });
 
-  const firstWorkstreamIndex = hasWorkstreams
-    ? filteredKeys.findIndex((key) => isWorkstreamSectionItemKey(key))
-    : -1;
-  const firstProjectIndex = hasWorkstreams
-    ? filteredKeys.findIndex((key) => !isWorkstreamSectionItemKey(key))
-    : -1;
-
   const labelForKey = (key: string) => {
     if (key === ADD_PROJECT_SCOPE_ITEM_VALUE) return gt`Add project`;
     if (key === ALL_PROJECTS_SCOPE_VALUE) return gt`All projects`;
-    if (key === NO_WORKSTREAM_SCOPE_ITEM_VALUE) return gt`No workstream`;
-    if (isWorkstreamScopeItemKey(key)) {
-      return workstreamByScopeKey.get(key)?.title ?? key;
-    }
     return projectGroupByScopeKey.get(key)?.displayName ?? key;
   };
 
   const pinShortcutLabel =
     hasPopupContent && scope ? shortcutLabelForCommand(scope.keybindings, "thread.pin") : null;
+
+  const closeMenu = () => {
+    combobox.clearHighlight();
+    dispatchMenu({ type: "open-changed", open: false });
+  };
 
   const handleProjectSettings = (
     event: ReactMouseEvent<HTMLElement> | ReactKeyboardEvent<HTMLInputElement>,
@@ -437,23 +408,6 @@ export function ProjectPicker({
       if (project) onPick(project);
       return;
     }
-    if (key === NO_WORKSTREAM_SCOPE_ITEM_VALUE) {
-      if (workstreamScope) {
-        workstreamScope.onSetWorkstreamScopeId(
-          isNoWorkstreamScopeId(activeWorkstreamScopeId) ? null : NO_WORKSTREAM_SCOPE_ID,
-        );
-      }
-      return;
-    }
-    if (isWorkstreamScopeItemKey(key)) {
-      const workstream = workstreamByScopeKey.get(key);
-      if (workstream && workstreamScope) {
-        workstreamScope.onSetWorkstreamScopeId(
-          activeWorkstreamScopeId === workstream.id ? null : workstream.id,
-        );
-      }
-      return;
-    }
     if (key === ADD_PROJECT_SCOPE_ITEM_VALUE) {
       dispatchMenu({ type: "open-changed", open: false });
       scope.onOpenAddProject();
@@ -468,35 +422,12 @@ export function ProjectPicker({
 
   const listExtraData = {
     projectScopeKeys,
-    activeWorkstreamScopeId,
-    workstreams,
-    firstWorkstreamIndex,
-    firstProjectIndex,
+    hasExternalScope,
     showProjectEnvironments,
     primaryEnvironmentId,
     environmentMachineById,
     pinShortcutLabel,
     scopeGroups,
-  };
-
-  const wrapWithSectionHeading = (index: number, key: string, row: ReactNode) => {
-    if (index === firstWorkstreamIndex) {
-      return (
-        <div key={key}>
-          <ComboboxListHeading>{gt`Workstreams`}</ComboboxListHeading>
-          {row}
-        </div>
-      );
-    }
-    if (index === firstProjectIndex) {
-      return (
-        <div key={key} className={index > 0 ? "mt-1 border-t border-border/60 pt-1" : undefined}>
-          <ComboboxListHeading>{gt`Projects`}</ComboboxListHeading>
-          {row}
-        </div>
-      );
-    }
-    return row;
   };
 
   return (
@@ -528,19 +459,9 @@ export function ProjectPicker({
           suppressNextScopeChangeRef.current = false;
           return;
         }
-        if (!key) {
-          if (
-            eventDetails.reason === "item-press" &&
-            activeWorkstreamScopeId !== null &&
-            workstreamScope
-          ) {
-            workstreamScope.onSetWorkstreamScopeId(null);
-          }
-          return;
-        }
+        if (!key) return;
         if (
           scope &&
-          !isWorkstreamSectionItemKey(key) &&
           key !== ADD_PROJECT_SCOPE_ITEM_VALUE &&
           key !== ALL_PROJECTS_SCOPE_VALUE &&
           eventDetails.event instanceof MouseEvent &&
@@ -558,7 +479,7 @@ export function ProjectPicker({
       {/* Refocusing the trigger after a pointer close shows its focus ring and opens its tooltip. */}
       <ComboboxPopup
         maxHeight={footer ? "available" : "default"}
-        aria-label={hasWorkstreams ? gt`Workstreams & projects` : gt`Projects`}
+        aria-label={gt`Projects`}
         align="start"
         collisionAvoidance={{ side: "flip", align: "shift" }}
         className="w-[min(18rem,var(--available-width))] overflow-hidden"
@@ -566,10 +487,8 @@ export function ProjectPicker({
         render={<TooltipScrollDismissArea holdPositionOnExit />}
       >
         <ComboboxSearchInput
-          aria-label={hasWorkstreams ? gt`Search workstreams and projects` : gt`Search projects`}
-          placeholder={
-            hasWorkstreams ? gt`Search workstreams and projects...` : gt`Search projects...`
-          }
+          aria-label={gt`Search projects`}
+          placeholder={gt`Search projects...`}
           value={menuState.query}
           onKeyDown={(event) => {
             if (
@@ -613,11 +532,7 @@ export function ProjectPicker({
           }}
         />
         <ComboboxEmpty>
-          {hasWorkstreams ? (
-            <T>No matching workstreams or projects.</T>
-          ) : (
-            <T>No matching projects.</T>
-          )}
+          <T>No matching projects.</T>
         </ComboboxEmpty>
         <VirtualizedComboboxList
           items={filteredKeys}
@@ -625,84 +540,12 @@ export function ProjectPicker({
           extraData={listExtraData}
           initialSelectedIndex={initialSelectedIndex}
           searchQuery={menuState.query}
-          getItemType={
-            hasWorkstreams
-              ? (_item, index) =>
-                  index === firstWorkstreamIndex
-                    ? "workstreams-heading-row"
-                    : index === firstProjectIndex
-                      ? index > 0
-                        ? "projects-divided-heading-row"
-                        : "projects-heading-row"
-                      : "row"
-              : undefined
-          }
           aria-multiselectable={!!scope}
-          aria-label={hasWorkstreams ? gt`Workstreams & projects` : gt`Projects`}
+          aria-label={gt`Projects`}
           renderItem={(key, index) => {
             const label = labelForKey(key);
-            if (key === NO_WORKSTREAM_SCOPE_ITEM_VALUE) {
-              const isSelected = isNoWorkstreamScopeId(activeWorkstreamScopeId);
-              return wrapWithSectionHeading(
-                index,
-                key,
-                <ComboboxItem
-                  key={key}
-                  index={index}
-                  aria-posinset={index + 1}
-                  aria-setsize={filteredKeys.length}
-                  hideIndicator
-                  value={key}
-                  aria-selected={isSelected}
-                  data-selected={undefined}
-                >
-                  <ProjectScopeRowIcon isSelected={isSelected}>
-                    <CircleSlashIcon className="size-4 shrink-0 text-muted-foreground" />
-                  </ProjectScopeRowIcon>
-                  <span className="min-w-0 flex-1 truncate text-sm">{label}</span>
-                  {/* Keeps row as tall as the project rows. */}
-                  <span className="h-7 w-0 shrink-0 sm:h-6" />
-                </ComboboxItem>,
-              );
-            }
-            if (isWorkstreamScopeItemKey(key)) {
-              const workstream = workstreamByScopeKey.get(key) ?? null;
-              const isSelected = workstream !== null && activeWorkstreamScopeId === workstream.id;
-              return wrapWithSectionHeading(
-                index,
-                key,
-                <ComboboxItem
-                  key={key}
-                  index={index}
-                  aria-posinset={index + 1}
-                  aria-setsize={filteredKeys.length}
-                  hideIndicator
-                  value={key}
-                  aria-selected={isSelected}
-                  data-selected={undefined}
-                >
-                  <ProjectScopeRowIcon isSelected={isSelected}>
-                    {workstream ? (
-                      <WorkstreamAvatar workstream={workstream} size={16} className="size-4" />
-                    ) : null}
-                  </ProjectScopeRowIcon>
-                  <span className="min-w-0 flex-1 truncate text-sm" dir={textDirection(label)}>
-                    {label}
-                  </span>
-                  {workstream?.teamSlug ? (
-                    <span className="shrink-0 font-mono text-3xs text-muted-foreground">
-                      @{workstream.teamSlug}
-                    </span>
-                  ) : null}
-                  {/* Keeps workstream rows as tall as the project rows. */}
-                  <span className="h-7 w-0 shrink-0 sm:h-6" />
-                </ComboboxItem>,
-              );
-            }
             if (key === ADD_PROJECT_SCOPE_ITEM_VALUE) {
-              return wrapWithSectionHeading(
-                index,
-                key,
+              return (
                 <ComboboxItem
                   key={key}
                   index={index}
@@ -717,16 +560,14 @@ export function ProjectPicker({
                   </span>
                   {/* Keeps "Add project" as tall as the project rows. */}
                   <span className="ml-auto size-7 shrink-0 sm:size-6" />
-                </ComboboxItem>,
+                </ComboboxItem>
               );
             }
             const project = projectGroupByScopeKey.get(key) ?? null;
             const isSelected = project
               ? projectScopeKeySet.has(key)
-              : activeWorkstreamScopeId === null && projectScopeKeys.length === 0;
-            return wrapWithSectionHeading(
-              index,
-              key,
+              : !hasExternalScope && projectScopeKeys.length === 0;
+            return (
               <ComboboxItem
                 key={key}
                 index={index}
@@ -799,11 +640,13 @@ export function ProjectPicker({
                   // Keeps "All projects" as tall as the project rows.
                   <span className="ml-auto size-7 shrink-0 sm:size-6" />
                 )}
-              </ComboboxItem>,
+              </ComboboxItem>
             );
           }}
         />
-        {footer}
+        {footer ? (
+          <ProjectPickerCloseContext value={closeMenu}>{footer}</ProjectPickerCloseContext>
+        ) : null}
       </ComboboxPopup>
     </Combobox>
   );

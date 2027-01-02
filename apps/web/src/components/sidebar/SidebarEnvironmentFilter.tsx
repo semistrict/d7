@@ -25,13 +25,19 @@ export function SidebarEnvironmentFilter(props: {
   const panelId = useId();
 
   return (
-    <div className="shrink-0 border-t border-border/70 p-1">
+    <div
+      className={
+        expanded
+          ? "flex min-h-0 flex-initial flex-col border-t border-border/70 p-1"
+          : "shrink-0 border-t border-border/70 p-1"
+      }
+    >
       <button
         type="button"
         aria-expanded={expanded}
         aria-controls={panelId}
         onClick={() => setExpanded((value) => !value)}
-        className="flex min-h-8 w-full cursor-pointer items-center gap-2 rounded-sm px-2 py-1 text-left text-base outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring sm:min-h-7 sm:text-sm"
+        className="flex min-h-8 w-full shrink-0 cursor-pointer items-center gap-2 rounded-sm px-2 py-1 text-left text-base outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring sm:min-h-7 sm:text-sm"
       >
         <ServerIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
         <span dir="auto" className="min-w-0 flex-1 truncate">
@@ -48,7 +54,7 @@ export function SidebarEnvironmentFilter(props: {
           id={panelId}
           role="group"
           aria-label={gt`Filter environments`}
-          className="max-h-[min(14rem,calc(var(--available-height)-10rem))] overflow-y-auto"
+          className="max-h-[min(14rem,calc(var(--available-height)-10rem))] min-h-0 flex-1 overflow-y-auto"
         >
           <label className="flex min-h-8 cursor-pointer items-center gap-2 rounded-sm px-2 py-1 text-base hover:bg-accent sm:min-h-7 sm:text-sm">
             <Checkbox
