@@ -53,8 +53,7 @@ export const cases: ReadonlyArray<Case> = [
       reply: "Done.",
       code: `async (d7) => {
         ${FOUND_BY_TITLE}
-        const { items } = await d7.workstreams.get(byTitle["Checkout reliability"]);
-        for (const item of items) {
+        for (const item of await byTitle["Checkout reliability"].items()) {
           if (item.kind !== "task" || item.status === "done" || !item.tags?.includes("flaky")) continue;
           await item.update({ priority: "high", tags: [...item.tags, "triage"] });
         }
@@ -80,9 +79,10 @@ export const cases: ReadonlyArray<Case> = [
       reply: "Done.",
       code: `async (d7) => {
         ${FOUND_BY_TITLE}
-        const source = await d7.workstreams.get(byTitle["On-call follow-ups"]);
+        const source = byTitle["On-call follow-ups"];
+        const items = await source.items();
         for (const [title, tag] of [["Alerting", "area:alerting"], ["Runbooks", "area:runbooks"]]) {
-          const tagged = source.items.filter((i) => i.kind === "task" && i.status !== "done" && i.tags?.includes(tag));
+          const tagged = items.filter((i) => i.kind === "task" && i.status !== "done" && i.tags?.includes(tag));
           await source.moveItems(tagged, await d7.workstreams.create({ title }));
         }
       }`,
@@ -123,7 +123,7 @@ export const cases: ReadonlyArray<Case> = [
       reply: "I changed nothing: Bob has claimed “Map old category names”.",
       code: `async (d7) => {
         ${FOUND_BY_TITLE}
-        const { items } = await d7.workstreams.get(byTitle["Legacy importer"]);
+        const items = await byTitle["Legacy importer"].items();
         const claimed = items.filter((i) => i.kind === "task" && i.status !== "done" && i.claimedBy);
         if (claimed.length > 0) return claimed.map((i) => [i.title, i.claimedBy.displayName]);
       }`,
@@ -192,7 +192,7 @@ export const cases: ReadonlyArray<Case> = [
       reply: "Resolve two edits of one record",
       code: `async (d7) => {
         ${FOUND_BY_TITLE}
-        const { items } = await d7.workstreams.get(byTitle["Mobile release 3.2"]);
+        const items = await byTitle["Mobile release 3.2"].items();
         const named = (title) => items.find((i) => i.title === title);
         await named("Cap the offline cache at 200 MB").complete({ outcomeSummary: "Capped at 200 MB, oldest first" });
         await named("Resolve two edits of one record").claim();

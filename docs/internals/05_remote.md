@@ -45,11 +45,15 @@ implementation here would have to agree with the Worker about every race.
   inside one storage transaction: everything it did is saved, or nothing. A new feature is an action in
   [`transact/`](../../apps/cloud/src/transact/api.ts), where its schema is also the declaration agents
   read, so it needs no desktop release.
-- **Code gets objects, the wire gets actions.** `task.complete()` is one call of an action with the
-  task's ids, over Workers RPC. The objects are made [beside the code](../../apps/cloud/src/transact/objects.ts)
-  rather than sent as RPC stubs, whose fields can only be awaited one by one, so code can filter a list.
-  After a method, its object and those given to it are read again, as replies do not say all that
-  changed. That does not count as seen by the thread's watch.
+- **Code works on remote objects.** What a method returns is a record with its fields and, beside them,
+  its [methods](../../apps/cloud/src/transact/objects.ts), which are functions of the Durable Object.
+  Workers RPC copies the fields, so code can filter a list, and sends a stub of each function. An object
+  that is a stub itself would make code await every field. Nothing keeps the copied fields current:
+  methods return what is new, and a workstream's items and threads are read by a call of their own.
+  Each of those two counts as seen by the thread's watch for its own news only.
+- **Tests of agents' code need the real runtime.** Node cannot imitate Workers RPC, so
+  [`workersRuntime.ts`](../../apps/cloud/src/testing/workersRuntime.ts) runs the Durable Object in
+  workerd, for the evals too.
 - **The text of code only hints at its organization.** The router reads it to pick one, but code can
   create things in ways no pattern sees. So the router also says what must not be created there, and
   the transaction refuses it.

@@ -59,9 +59,12 @@ describe("resolveT3McpSummaryAction", () => {
     expect(resolveT3McpSummaryAction("t3_thread_configure", {})).toBe("thread-configuration");
     const ran = (code: string) => resolveT3McpToolDefinition("d7_transact", { code })?.displayName;
     expect(ran("async (d7) => d7.workstreams.list()")).toBe("List workstreams");
+    expect(ran('async (d7) => d7.workstreams.get("ws_1").threads()')).toBe(
+      ran('async (d7) => d7.workstreams.get("ws_1")'),
+    );
     expect(
       ran(`async (d7) => {
-        const { items } = await d7.workstreams.get("ws_1");
+        const items = await d7.workstreams.get("ws_1").items();
         for (const item of items.filter((i) => i.status === "review")) await item.complete();
       }`),
     ).toBe("Update a workstream task");

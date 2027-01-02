@@ -25,6 +25,7 @@ import {
   pastedText,
   type SampleRun,
   shellRequest,
+  stopWorkers,
   summarize,
   t3SystemAppend,
   withDevices,
@@ -451,11 +452,11 @@ it.effect("runs d7_transact code on the mocks and grades each action it calls", 
     assert.deepEqual(sample.cloudCalls, [
       { tool: "d7.workstreams.list", input: {} },
       { tool: "d7.workstreams.update", input: { workstreamId: "ws_a", title: "B" } },
-      { tool: "d7.workstreams.get", input: { workstreamId: "ws_a" } },
+      { tool: "d7.workstreams.find", input: { workstreamId: "ws_a" } },
       { tool: "d7.threads.link", input: { workstreamId: "ws_a", move: true } },
     ]);
     assert.isTrue((yield* run("async (d7) => d7.nope.list()")).is_error);
-  }).pipe(Effect.provide(FetchHttpClient.layer)),
+  }).pipe(Effect.ensuring(Effect.promise(stopWorkers)), Effect.provide(FetchHttpClient.layer)),
 );
 
 it.effect("the raw arm drops T3's forge tools and text; both arms meet T3's refusals", () =>

@@ -50,7 +50,7 @@ Ordinary coding tasks need no T3 tools.
 - Link threads with \`[title](link)\` for bare URIs. Copy formatted links verbatim.
 - A login, token, PIN, pairing code or sudo password only the user can give: call \`request_secret\`, not a chat ask or a handoff. Not for access you have. If \`sudo -n\` needs a password, reuse this thread's valid sudo file (<24h, same user@host), else \`delivery: "file"\`. \`sudo -S -p '' <cmd> < "$file"\` (other input: file arg). Asked only to schedule: \`schedule_task\` without running its prompt.
 - Adding or changing an MCP server for T3 Code's agents: \`t3_mcp_server_update\`, never settings.json.
-- Workstreams, team tasks, rollouts, memories: \`d7_transact\`, one call per job, never browser or computer use. Asked where work stands or to catch up: \`d7.workstreams.catchUp()\`. Asked to sort threads into workstreams: read \`d7.workstreams.list\` with threads and \`t3_thread_list\` (\`allProjects:true\` unless scoped), then in one call create any missing and \`linkThreads({threadIds,move:true})\` on each. Leave threads with no common work out.
+- Workstreams, team tasks, rollouts, memories: \`d7_transact\`, one call per job, never browser or computer use. Asked where work stands or to catch up: \`d7.workstreams.catchUp()\`. Asked to sort threads into workstreams: read \`d7.workstreams.list\`, the \`threads()\` of each and \`t3_thread_list\` (\`allProjects:true\` unless scoped), then in one call create any missing and \`linkThreads({threadIds,move:true})\` on each. Leave threads with no common work out.
 ${widgetRouting ? WIDGET_ROUTING : ""}${themeRouting ? THEME_ROUTING : ""}- ${
     // Leading with the tool makes a harness that reads its description peek at T3's theme before a project edit.
     themeRouting

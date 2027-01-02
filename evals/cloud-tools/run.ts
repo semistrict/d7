@@ -16,7 +16,7 @@ import * as Schema from "effect/Schema";
 import { transactTool } from "../../apps/cloud/src/transact/tools.ts";
 import { runClaudeCode, serveMcp } from "../shared/claude-code.ts";
 import { type Case, cases, grade } from "./cases.ts";
-import { createOrg } from "./org.ts";
+import { openCloud } from "./org.ts";
 import { Row, summarize } from "./report.ts";
 import { callSpecialized, specializedTools } from "./specialized.ts";
 
@@ -63,7 +63,7 @@ const runSample = Effect.fn("evaluateCloudTools.sample")(function* (
   arm: Arm,
   sample: number,
 ) {
-  const org = yield* Effect.promise(() => createOrg());
+  const org = yield* Effect.promise(() => cloud.createOrg());
   const before = yield* Effect.promise(() => org.read());
   const calls: Array<{ name: string; input: unknown; text: string; isError: boolean }> = [];
   const url = yield* serveMcp(
@@ -127,6 +127,7 @@ const baseline = values.baseline
   : [];
 NodeFS.mkdirSync(outDirectory, { recursive: true });
 
+const cloud = await openCloud();
 const samples = Array.from({ length: Number(values.samples) }, (_, index) => index);
 const rows = await Effect.runPromise(
   Effect.forEach(
@@ -152,7 +153,7 @@ const rows = await Effect.runPromise(
       ),
     { concurrency: Number(values.concurrency) },
   ).pipe(Effect.provide(NodeServices.layer)),
-);
+).finally(cloud.close);
 const done = rows.filter((row) => row !== undefined);
 NodeFS.writeFileSync(
   NodePath.join(outDirectory, "results.ndjson"),

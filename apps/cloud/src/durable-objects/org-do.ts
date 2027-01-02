@@ -5487,18 +5487,7 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
     const shouldAcknowledge = source !== undefined && options?.acknowledgeObserved === true;
     const snapshotSeq = shouldAcknowledge ? this.workstreamEvents.latestSeq(id) : 0;
     const workstream = this.buildWorkstreamSummarySync(row);
-    const rows = this.ctx.storage.sql
-      .exec<WorkstreamItemRow>(
-        `SELECT * FROM org_workstream_items
-         WHERE workstream_id = ? AND filing_state = 'filed'
-         ORDER BY CASE WHEN sort_order IS NULL THEN 1 ELSE 0 END ASC, sort_order ASC, created_at ASC, id ASC`,
-        id,
-      )
-      .toArray();
-    const links = this.taskLinks.read(
-      rows.filter((row) => row.kind === "task").map((row) => row.id),
-    );
-    const items = rows.map((row) => this.mapWorkstreamItemRow(row, links.get(row.id) ?? []));
+    const items = this.listWorkstreamItemsSync(id);
     const threads = this.listWorkstreamThreadsSync(id, viewer);
     const coordinatorThread = this.getCoordinatorThreadSync(id, viewer);
     if (shouldAcknowledge && snapshotSeq > 0) {
@@ -5513,6 +5502,52 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
       coordinatorThread,
       ...(source ? this.watches.status(id, source) : {}),
     };
+  }
+
+  private listWorkstreamItemsSync(workstreamId: string): Array<WorkstreamItemRecord> {
+    const rows = this.ctx.storage.sql
+      .exec<WorkstreamItemRow>(
+        `SELECT * FROM org_workstream_items
+         WHERE workstream_id = ? AND filing_state = 'filed'
+         ORDER BY CASE WHEN sort_order IS NULL THEN 1 ELSE 0 END ASC, sort_order ASC, created_at ASC, id ASC`,
+        workstreamId,
+      )
+      .toArray();
+    const links = this.taskLinks.read(
+      rows.filter((row) => row.kind === "task").map((row) => row.id),
+    );
+    return rows.map((row) => this.mapWorkstreamItemRow(row, links.get(row.id) ?? []));
+  }
+
+  /** A workstream without what is in it. */
+  getWorkstreamSummary(id: string): WorkstreamSummary | null {
+    const row = this.getWorkstreamRowSync(id);
+    return row && this.buildWorkstreamSummarySync(row);
+  }
+
+  /** News of the items then counts as seen by the reader's watch. */
+  async listWorkstreamItems(
+    id: string,
+    reader?: Watcher,
+  ): Promise<ReadonlyArray<WorkstreamItemRecord> | null> {
+    if (!this.getWorkstreamRowSync(id)) return null;
+    const upToSeq = this.workstreamEvents.latestSeq(id);
+    const items = this.listWorkstreamItemsSync(id);
+    if (reader) await this.watches.acknowledgeChangesUpTo(id, reader, upToSeq, { of: "items" });
+    return items;
+  }
+
+  /** News of the threads then counts as seen by the reader's watch. */
+  async listWorkstreamThreads(
+    id: string,
+    viewer: WorkstreamThreadViewer,
+    reader?: Watcher,
+  ): Promise<ReturnType<OrgDO["listWorkstreamThreadsSync"]> | null> {
+    if (!this.getWorkstreamRowSync(id)) return null;
+    const upToSeq = this.workstreamEvents.latestSeq(id);
+    const threads = this.listWorkstreamThreadsSync(id, viewer);
+    if (reader) await this.watches.acknowledgeChangesUpTo(id, reader, upToSeq, { of: "threads" });
+    return threads;
   }
 
   /** An item by its id alone. Who sees a suggestion is as in `listOrgTasks`. */
