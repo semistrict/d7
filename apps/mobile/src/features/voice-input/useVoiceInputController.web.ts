@@ -99,15 +99,14 @@ export function useVoiceInputController(input: {
           }
         },
         attachAudio: canAttachAudio
-          ? async (wav, _addition, _durationMillis, signal) => {
-              await attachCapturedWav({
+          ? (wav, _addition, _durationMillis, signal) =>
+              attachCapturedWav({
                 draftKey: rawAudioConfig.draftKey,
                 wav,
                 signal,
                 maxBytes: rawAudioConfig.maxBytes,
                 readExistingCount: rawAudioConfig.readExistingCount,
-              });
-            }
+              })
           : null,
         open: () => {
           const root = rootNavigationRef.getRootState();

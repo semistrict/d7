@@ -3578,8 +3578,6 @@
   "2189dabefce2613a": "Voice transcription failed. Check the destination in Settings → Voice.",
   "e1c1bdc2166fee84": "Choose an OpenRouter model in Settings → Voice.",
   "8af3d20d36190e87": "Could not start voice input",
-  "5dc7320dc334362a": "Apple Speech does not support this language.",
-  "a14781cd50458095": "Apple Speech is not available on this Mac.",
   "8df57cc0ccdaa14a": "Could not attach voice recording.",
   "1b2183fa95a0b204": [["provider"], " via ", ["environment"]],
   "9b0bc9933df21dd0": "Desktop network access is unavailable.",

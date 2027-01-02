@@ -3997,8 +3997,6 @@
   "2189dabefce2613a": "Falha na transcrição de voz. Verifique o destino em Configurações → Voz.",
   "e1c1bdc2166fee84": "Escolha um modelo do OpenRouter em Configurações → Voz.",
   "8af3d20d36190e87": "Não foi possível iniciar a entrada de voz",
-  "5dc7320dc334362a": "O Apple Speech não é compatível com este idioma.",
-  "a14781cd50458095": "O Apple Speech não está disponível neste Mac.",
   "8df57cc0ccdaa14a": "Não foi possível anexar a gravação de voz.",
   "1b2183fa95a0b204": [["provider"], " via ", ["environment"]],
   "9b0bc9933df21dd0": "O acesso à rede do desktop não está disponível.",

@@ -4078,8 +4078,6 @@
   "2189dabefce2613a": "Échec de la transcription vocale. Vérifiez la destination dans Paramètres → Voix.",
   "e1c1bdc2166fee84": "Choisissez un modèle OpenRouter dans Paramètres → Voix.",
   "8af3d20d36190e87": "Impossible de démarrer la saisie vocale",
-  "5dc7320dc334362a": "Apple Speech ne prend pas en charge cette langue.",
-  "a14781cd50458095": "Apple Speech n’est pas disponible sur ce Mac.",
   "8df57cc0ccdaa14a": "Impossible de joindre l’enregistrement vocal.",
   "1b2183fa95a0b204": [["provider"], " via ", ["environment"]],
   "9b0bc9933df21dd0": "L’accès réseau de l’app desktop n’est pas disponible.",

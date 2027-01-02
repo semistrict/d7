@@ -138,6 +138,8 @@ async function defaultOpenBrowserMicrophone(
 export interface BrowserVoiceRecorder extends VoiceRecorder {
   /** Call synchronously inside a user tap/click handler so iOS Safari unlocks AudioContext. */
   primeAudioContext(): void;
+  /** Closes any primed AudioContext that was not consumed by a new recording (e.g., retry). */
+  releasePrimedAudioContext(): void;
   getDurationMillis(): number | undefined;
   cancel(): void;
   deleteRecording(uri: string): void;
@@ -280,6 +282,13 @@ export function createBrowserVoiceRecorder(input: {
         void ctx.resume().catch(() => {});
       } catch {
         // Ignore; prepareToRecordAsync will create or report errors cleanly.
+      }
+    },
+    releasePrimedAudioContext() {
+      const primed = primedContext;
+      primedContext = undefined;
+      if (primed && primed !== audioContext) {
+        void primed.close().catch(() => {});
       }
     },
     getDurationMillis() {

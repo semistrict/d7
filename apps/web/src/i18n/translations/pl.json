@@ -4585,8 +4585,6 @@
   "2189dabefce2613a": "Transkrypcja głosowa nie powiodła się. Sprawdź lokalizację docelową w Ustawienia → Głos.",
   "e1c1bdc2166fee84": "Wybierz model OpenRouter w Ustawienia → Głos.",
   "8af3d20d36190e87": "Nie udało się rozpocząć wprowadzania głosowego",
-  "5dc7320dc334362a": "Apple Speech nie obsługuje tego języka.",
-  "a14781cd50458095": "Apple Speech nie jest dostępne na tym Macu.",
   "8df57cc0ccdaa14a": "Nie udało się dołączyć nagrania głosowego.",
   "1b2183fa95a0b204": [["provider"], " przez ", ["environment"]],
   "9b0bc9933df21dd0": "Dostęp sieciowy desktopa jest niedostępny.",

@@ -4196,8 +4196,6 @@
   "2189dabefce2613a": "Sprachtranskription fehlgeschlagen. Prüfe das Ziel unter Einstellungen → Spracheingabe.",
   "e1c1bdc2166fee84": "Wähle ein OpenRouter-Modell unter Einstellungen → Spracheingabe.",
   "8af3d20d36190e87": "Spracheingabe konnte nicht gestartet werden",
-  "5dc7320dc334362a": "Apple Speech unterstützt diese Sprache nicht.",
-  "a14781cd50458095": "Apple Speech ist auf diesem Mac nicht verfügbar.",
   "8df57cc0ccdaa14a": "Sprachaufnahme konnte nicht angehängt werden.",
   "1b2183fa95a0b204": [["provider"], " über ", ["environment"]],
   "9b0bc9933df21dd0": "Netzwerkzugriff des Desktops ist nicht verfügbar.",

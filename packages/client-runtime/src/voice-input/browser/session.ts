@@ -59,7 +59,7 @@ export interface BrowserVoiceTarget {
         addition: AttachmentAddition,
         durationMillis: number,
         signal: AbortSignal,
-      ) => Promise<void>)
+      ) => Promise<void | "cancelled">)
     | null
     | undefined;
   readonly waitForDraft?: VoiceInputControllerDependencies["waitForDraft"];
@@ -105,6 +105,10 @@ export class BrowserVoiceSession {
     readonly ownerKey: string;
     readonly submit: (text: string) => void;
     text?: string;
+  } | null = null;
+  private pendingSubmissionBarrier: {
+    readonly ownerKey: string;
+    readonly controller: AbortController;
   } | null = null;
   private snapshot: BrowserVoiceSessionSnapshot = {
     state: IDLE_BROWSER_VOICE_STATE,
@@ -166,8 +170,13 @@ export class BrowserVoiceSession {
           const addition = beginAttachmentAddition();
           try {
             if (signal.aborted) return "cancelled" as const;
-            await attachAudio(captured.wav, addition, captured.durationMillis, signal);
-            if (signal.aborted) return "cancelled" as const;
+            const outcome = await attachAudio(
+              captured.wav,
+              addition,
+              captured.durationMillis,
+              signal,
+            );
+            if (signal.aborted || outcome === "cancelled") return "cancelled" as const;
           } finally {
             endAttachmentAddition(addition);
           }
@@ -219,13 +228,26 @@ export class BrowserVoiceSession {
           this.levelCount += 1;
           for (const listener of this.levelListeners) listener();
         }
+        if (state.phase === "idle" || state.phase === "error" || state.phase === "transcribing") {
+          this.recorder.releasePrimedAudioContext();
+        }
+        const completedTarget = this.target;
         const pending = this.pendingSubmission;
-        let submitNow: { readonly submit: (text: string) => void; readonly text: string } | null =
-          null;
+        let submitNow: {
+          readonly ownerKey: string;
+          readonly submit: (text: string) => void;
+          readonly text: string;
+          readonly wait?: VoiceInputControllerDependencies["waitForDraft"];
+        } | null = null;
         if (pending) {
           if (state.phase === "idle" && pending.text !== undefined) {
             this.pendingSubmission = null;
-            submitNow = { submit: pending.submit, text: pending.text };
+            submitNow = {
+              ownerKey: pending.ownerKey,
+              submit: pending.submit,
+              text: pending.text,
+              wait: completedTarget?.waitForSubmission,
+            };
           } else if (state.phase === "idle" || state.phase === "error") {
             this.pendingSubmission = null;
           }
@@ -251,12 +273,25 @@ export class BrowserVoiceSession {
           sendPending: this.pendingSubmission !== null,
         });
         if (submitNow) {
-          const wait = this.target?.waitForSubmission;
-          if (wait) {
+          if (submitNow.wait) {
+            this.abortSubmissionBarrier();
             const controller = new AbortController();
-            void Promise.resolve(wait(controller.signal)).finally(() => {
-              submitNow.submit(submitNow.text);
-            });
+            const barrier = { ownerKey: submitNow.ownerKey, controller };
+            this.pendingSubmissionBarrier = barrier;
+            void Promise.resolve(submitNow.wait(controller.signal)).then(
+              () => {
+                if (this.pendingSubmissionBarrier === barrier) {
+                  this.pendingSubmissionBarrier = null;
+                }
+                if (controller.signal.aborted || this.disposed) return;
+                submitNow.submit(submitNow.text);
+              },
+              () => {
+                if (this.pendingSubmissionBarrier === barrier) {
+                  this.pendingSubmissionBarrier = null;
+                }
+              },
+            );
           } else {
             submitNow.submit(submitNow.text);
           }
@@ -304,9 +339,13 @@ export class BrowserVoiceSession {
     if (target.mode === "audio" && !target.attachAudio) return Promise.resolve();
     if (this.options.canStart && !this.options.canStart(target.mode)) return Promise.resolve();
 
-    // Prime AudioContext synchronously in the gesture before any async awaits (required by iOS Safari).
-    this.recorder.primeAudioContext();
+    // Prime AudioContext synchronously in the gesture before any async awaits (required by iOS Safari),
+    // unless retrying an already-recorded take where capture will not run again.
+    if (this.snapshot.state.errorCode !== "transcription-failed") {
+      this.recorder.primeAudioContext();
+    }
 
+    this.abortSubmissionBarrier();
     this.pendingSubmission = null;
     this.target = target;
     const draft = target.readDraft();
@@ -333,6 +372,7 @@ export class BrowserVoiceSession {
   }
 
   cancel(): void {
+    this.abortSubmissionBarrier();
     this.pendingSubmission = null;
     this.controller.cancel();
   }
@@ -363,6 +403,9 @@ export class BrowserVoiceSession {
   }
 
   ownerChanged(ownerKey: string): void {
+    if (this.pendingSubmissionBarrier?.ownerKey === ownerKey) {
+      this.abortSubmissionBarrier();
+    }
     if (this.target?.ownerKey !== ownerKey) return;
     if (this.target.persistent && this.target.readDraft() !== null) return;
     this.pendingSubmission = null;
@@ -371,6 +414,7 @@ export class BrowserVoiceSession {
 
   dispose(): void {
     this.disposed = true;
+    this.abortSubmissionBarrier();
     this.pendingSubmission = null;
     this.releaseKeepAwake?.();
     this.releaseKeepAwake = null;
@@ -378,6 +422,13 @@ export class BrowserVoiceSession {
     this.recorder.cancel();
     this.listeners.clear();
     this.levelListeners.clear();
+  }
+
+  private abortSubmissionBarrier(): void {
+    if (!this.pendingSubmissionBarrier) return;
+    const barrier = this.pendingSubmissionBarrier;
+    this.pendingSubmissionBarrier = null;
+    barrier.controller.abort();
   }
 
   private publish(snapshot: BrowserVoiceSessionSnapshot): void {

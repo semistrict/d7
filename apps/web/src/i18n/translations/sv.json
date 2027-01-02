@@ -3820,8 +3820,6 @@
   "2189dabefce2613a": "Rösttranskriberingen misslyckades. Kontrollera målet i Inställningar → Röst.",
   "e1c1bdc2166fee84": "Välj en OpenRouter-modell i Inställningar → Röst.",
   "8af3d20d36190e87": "Kunde inte starta röstinmatning",
-  "5dc7320dc334362a": "Apple Speech stöder inte det här språket.",
-  "a14781cd50458095": "Apple Speech är inte tillgängligt på den här Macen.",
   "8df57cc0ccdaa14a": "Det gick inte att bifoga röstinspelningen.",
   "1b2183fa95a0b204": [["provider"], " via ", ["environment"]],
   "9b0bc9933df21dd0": "Skrivbordsappens nätverksåtkomst är inte tillgänglig.",

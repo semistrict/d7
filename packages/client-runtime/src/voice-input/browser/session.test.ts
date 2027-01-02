@@ -155,4 +155,130 @@ describe("BrowserVoiceSession", () => {
     expect(session.state.phase).toBe("idle");
     session.dispose();
   });
+
+  it("awaits waitForSubmission before finalizing a queued send", async () => {
+    let activeCtx: FakeAudioContext | null = null;
+    vi.stubGlobal("window", globalThis);
+    vi.stubGlobal(
+      "AudioContext",
+      class extends FakeAudioContext {
+        constructor() {
+          super();
+          activeCtx = this;
+        }
+      },
+    );
+
+    let releaseBarrier!: () => void;
+    const barrier = new Promise<void>((resolve) => {
+      releaseBarrier = resolve;
+    });
+    const submitted: string[] = [];
+
+    const session = new BrowserVoiceSession({
+      fetchDockyard: async () => Response.json({ text: "hello" }),
+      openMicrophone: async () =>
+        ({ getTracks: () => [new FakeTrack()] }) as unknown as MediaStream,
+    });
+
+    let draft = "";
+    await session.start({
+      ownerKey: "draft-barrier",
+      mode: "transcribe",
+      waitForSubmission: () => barrier,
+      readDraft: () => ({ text: draft, selection: { start: draft.length, end: draft.length } }),
+      commitDraft: (text) => {
+        draft = text;
+      },
+    });
+    activeCtx!.emitAudio(new Float32Array(1_600).fill(0.2));
+
+    expect(session.queueSubmission("draft-barrier", (text) => submitted.push(text))).toBe(true);
+    await vi.waitFor(() => expect(session.state.phase).toBe("idle"));
+    expect(submitted).toEqual([]);
+
+    releaseBarrier();
+    await vi.waitFor(() => expect(submitted).toEqual(["hello"]));
+    session.dispose();
+  });
+
+  it("does not trigger a queued send when attachAudio returns cancelled", async () => {
+    let activeCtx: FakeAudioContext | null = null;
+    vi.stubGlobal("window", globalThis);
+    vi.stubGlobal(
+      "AudioContext",
+      class extends FakeAudioContext {
+        constructor() {
+          super();
+          activeCtx = this;
+        }
+      },
+    );
+
+    const submitted = vi.fn();
+    const session = new BrowserVoiceSession({
+      fetchDockyard: async () => Response.json({ text: "unused" }),
+      openMicrophone: async () =>
+        ({ getTracks: () => [new FakeTrack()] }) as unknown as MediaStream,
+    });
+
+    await session.start({
+      ownerKey: "draft-cancelled-audio",
+      mode: "audio",
+      readDraft: () => ({ text: "", selection: { start: 0, end: 0 } }),
+      commitDraft: () => {},
+      attachAudio: async () => "cancelled",
+    });
+    activeCtx!.emitAudio(new Float32Array(1_600).fill(0.2));
+
+    expect(session.queueSubmission("draft-cancelled-audio", submitted)).toBe(true);
+    await vi.waitFor(() => expect(session.state.phase).toBe("idle"));
+    expect(submitted).not.toHaveBeenCalled();
+    session.dispose();
+  });
+
+  it("does not leave an open AudioContext after retrying a failed transcription", async () => {
+    const contexts: FakeAudioContext[] = [];
+    vi.stubGlobal("window", globalThis);
+    vi.stubGlobal(
+      "AudioContext",
+      class extends FakeAudioContext {
+        constructor() {
+          super();
+          contexts.push(this);
+        }
+      },
+    );
+
+    let attempt = 0;
+    const session = new BrowserVoiceSession({
+      fetchDockyard: async () => {
+        attempt += 1;
+        if (attempt === 1) return Response.json({ reason: "unavailable" }, { status: 502 });
+        return Response.json({ text: "retried ok" });
+      },
+      openMicrophone: async () =>
+        ({ getTracks: () => [new FakeTrack()] }) as unknown as MediaStream,
+    });
+
+    let draft = "";
+    await session.start({
+      ownerKey: "draft-retry",
+      mode: "transcribe",
+      readDraft: () => ({ text: draft, selection: { start: draft.length, end: draft.length } }),
+      commitDraft: (text) => {
+        draft = text;
+      },
+    });
+    contexts.at(-1)!.emitAudio(new Float32Array(1_600).fill(0.2));
+    await session.stop();
+    expect(session.state.phase).toBe("error");
+    expect(session.state.errorCode).toBe("transcription-failed");
+
+    await session.retry();
+    expect(session.state.phase).toBe("idle");
+    expect(draft).toBe("retried ok");
+    expect(contexts.every((ctx) => ctx.state === "closed")).toBe(true);
+    session.dispose();
+  });
 });

@@ -3185,8 +3185,6 @@
   "2189dabefce2613a": "语音转写失败。请检查“设置 → 语音”中的目标。",
   "e1c1bdc2166fee84": "请在“设置 → 语音”中选择 OpenRouter 模型。",
   "8af3d20d36190e87": "无法开始语音输入",
-  "5dc7320dc334362a": "Apple Speech 不支持此语言。",
-  "a14781cd50458095": "此 Mac 上无法使用 Apple Speech。",
   "8df57cc0ccdaa14a": "无法附加语音录音。",
   "1b2183fa95a0b204": [["provider"], "（经由 ", ["environment"], "）"],
   "9b0bc9933df21dd0": "桌面网络访问不可用。",
