@@ -194,6 +194,45 @@ function LinkedThreadEntry(props: {
   if (entry.type === "sent-message") {
     return <Markdown text={markdownWithCodexArtifactTemplateNames(entry.text, m)} />;
   }
+  if (entry.type === "message-reply") {
+    return (
+      <View layout={{ gap: 6 }}>
+        <View
+          layout={{
+            alignSelf: "flex-start",
+            paddingLeft: 12,
+            paddingRight: 12,
+            paddingTop: 7,
+            paddingBottom: 7,
+            borderWidth: 1,
+          }}
+          style={{
+            background: theme.userBubble,
+            borderColor: theme.borderSubtle,
+            cornerRadius: 16,
+          }}
+        >
+          <Text fontSize={12} color={theme.userBubbleForeground} numberOfLines={3}>
+            {entry.reply.replyTo.text || m(msg("Attachment"))}
+          </Text>
+        </View>
+        {entry.reply.text ? (
+          <View
+            layout={{
+              paddingLeft: 12,
+              paddingRight: 12,
+              paddingTop: 10,
+              paddingBottom: 10,
+              borderWidth: 1,
+            }}
+            style={{ background: theme.cardAlt, borderColor: theme.borderSubtle, cornerRadius: 16 }}
+          >
+            <Markdown text={markdownWithCodexArtifactTemplateNames(entry.reply.text, m)} />
+          </View>
+        ) : null}
+      </View>
+    );
+  }
   if (entry.type !== "message" || entry.message.text.trim() === "") return null;
   return entry.message.role === "user" ? (
     <View

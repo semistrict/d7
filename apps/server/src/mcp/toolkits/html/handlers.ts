@@ -10,7 +10,7 @@ import { HtmlPreviewToolkit, HtmlRenderToolkit, type HtmlToolkit } from "./tools
 
 type HtmlError = Effect.Error<ReturnType<HtmlRender.HtmlRender["Service"]["preview" | "publish"]>>;
 
-const toFailure = (error: HtmlError) => {
+export const toHtmlRenderFailure = (error: HtmlError) => {
   const { message } = error;
   switch (error._tag) {
     case "HtmlRenderLocalImagesDeniedError":
@@ -45,7 +45,7 @@ const toFailure = (error: HtmlError) => {
 // The server reads the file, and each local image the page names, for the caller, so only a thread
 // that reads files without asking may pass a path or name a local image; a supervised thread
 // passes the HTML and image data its provider already let it read.
-const pageSource = Effect.fn("HtmlToolkit.pageSource")(function* (input: {
+export const resolveHtmlPageSource = Effect.fn("HtmlToolkit.pageSource")(function* (input: {
   readonly html?: string | undefined;
   readonly path?: string | undefined;
 }) {
@@ -77,7 +77,7 @@ const handlers = {
     Effect.gen(function* () {
       const scope = yield* McpInvocationContext.McpInvocationContext;
       const htmlRender = yield* HtmlRender.HtmlRender;
-      const source = yield* pageSource(input);
+      const source = yield* resolveHtmlPageSource(input);
       const { png, ...preview } = yield* htmlRender
         .preview({
           ...source,
@@ -85,7 +85,7 @@ const handlers = {
           width: input.width,
           appearance: input.appearance,
         })
-        .pipe(Effect.mapError(toFailure));
+        .pipe(Effect.mapError(toHtmlRenderFailure));
       return {
         ...preview,
         screenshot: {
@@ -102,10 +102,10 @@ const handlers = {
       const scope = yield* McpInvocationContext.McpInvocationContext;
       const { thread } = yield* McpInvocationContext.requireThreadScope(scope, "html_render");
       const htmlRender = yield* HtmlRender.HtmlRender;
-      const source = yield* pageSource(input);
+      const source = yield* resolveHtmlPageSource(input);
       const reference = yield* htmlRender
         .publish({ ...source, threadId: thread.threadId, title: input.title, height: input.height })
-        .pipe(Effect.mapError(toFailure));
+        .pipe(Effect.mapError(toHtmlRenderFailure));
       return {
         htmlRender: reference,
         message:

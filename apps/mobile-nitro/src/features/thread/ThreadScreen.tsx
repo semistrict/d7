@@ -64,7 +64,11 @@ import {
   type WorkRowCopyCoordinator,
   threadFeedRunIsUnsettled,
 } from "@t3tools/client-runtime/work-log/thread-feed";
-import { resolveUserMessageGrouping } from "@t3tools/client-runtime/user-message";
+import { messageReplyFromToolItem } from "@t3tools/shared/toolOutput";
+import {
+  indexMessageReplies,
+  resolveUserMessageGrouping,
+} from "@t3tools/client-runtime/user-message";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { MessageId, RunId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
@@ -255,6 +259,7 @@ const ENTRY_CELL_TYPES = [
   "work-toggle",
   "activity-group",
   "sent-message",
+  "message-reply",
   "embed",
   "entry",
 ] as const;
@@ -278,6 +283,7 @@ function entryCellType(entry: TimelineRow["entry"]): EntryCellType {
     case "work-toggle":
     case "activity-group":
     case "sent-message":
+    case "message-reply":
       return entry.type;
     case "viewed-images":
     case "html-render":
@@ -2043,7 +2049,9 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
               ? entry.message.text
               : entry.type === "sent-message"
                 ? entry.text
-                : null;
+                : entry.type === "message-reply"
+                  ? (entry.reply.text ?? null)
+                  : null;
           if (text === null || text.trim().length === 0) continue;
           nextEntries.set(entry.id, text);
           prewarmed += 1;
@@ -2212,6 +2220,18 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
     [canQuoteBase, threadRef],
   );
 
+  const replyIdsByMessageId = useMemo(
+    () =>
+      indexMessageReplies(
+        items.flatMap(({ item }) => {
+          if (item.type !== "dynamic_tool" || item.status !== "completed") return [];
+          const reply = messageReplyFromToolItem(item);
+          return reply ? [{ id: item.id, replyToMessageId: reply.replyTo.messageId }] : [];
+        }),
+      ),
+    [items],
+  );
+
   const actions = useMemo<TimelineActions>(
     () => ({
       threadRef,
@@ -2272,6 +2292,7 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
       },
       threadUserQuestions,
       userInputItemsByRequestId,
+      replyIdsByMessageId,
     }),
     [
       canQuote,
@@ -2281,6 +2302,7 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
       foldExpansion,
       openAgents,
       renderTemplate,
+      replyIdsByMessageId,
       threadId,
       threadRef,
       threadUserQuestions,

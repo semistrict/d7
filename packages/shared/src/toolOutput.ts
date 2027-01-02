@@ -19,6 +19,7 @@ import {
 import { resolveT3McpToolId } from "./t3McpToolPresentation.ts";
 
 export const SEND_TO_USER_TOOL_NAME = "send_to_user";
+export const REPLY_TO_MESSAGE_TOOL_NAME = "d7_reply_to_message";
 const HOME_WIDGET_SET_TOOL_NAME = "t3_widget_set";
 /** The second is the tool older threads called for it. */
 const WORKSTREAM_CLOSE_SUGGESTION_TOOLS: ReadonlySet<string | null> = new Set([
@@ -27,7 +28,21 @@ const WORKSTREAM_CLOSE_SUGGESTION_TOOLS: ReadonlySet<string | null> = new Set([
 ]);
 // 4,000 UTF-16 units stay inside MAX_PARSED_BYTES even as 3-byte characters.
 export const SEND_TO_USER_MAX_LENGTH = 4_000;
+export const REPLY_TO_PREVIEW_MAX_LENGTH = 400;
+const REPLY_TO_AUTHOR_MAX_LENGTH = 120;
 const WORKSTREAM_CLOSE_SUMMARY_MAX_LENGTH = 2_000;
+
+export interface MessageReplyTarget {
+  readonly messageId: string;
+  readonly text: string;
+  readonly author?: string;
+}
+
+export interface MessageReply {
+  readonly replyTo: MessageReplyTarget;
+  readonly text?: string;
+  readonly htmlRender?: HtmlRenderReference;
+}
 
 const MAX_PARSED_BYTES = 16_384;
 const MAX_METADATA_BYTES = 8_192;
@@ -75,6 +90,7 @@ interface CompactToolOutput {
   guides?: Array<{ outcome: "started" | "running" | "failed" }>;
   checks?: Array<{ rerun: boolean }>;
   sentMessage?: string;
+  replyTo?: MessageReplyTarget;
   homeWidgetId?: string;
   workstreamCloseSuggestion?: WorkstreamCloseSuggestion;
 }
@@ -226,6 +242,8 @@ export function compactDynamicToolOutput(
     ) {
       output.sentMessage = data.sentMessage;
     }
+    const replyTo = readMessageReplyTarget(data.replyTo);
+    if (replyTo !== undefined) output.replyTo = replyTo;
     // The wire carries this compact form, which clients compact again.
     const homeWidgetId = boundedId(
       Predicate.isObject(data.widget) ? data.widget.id : data.homeWidgetId,
@@ -309,9 +327,11 @@ export function htmlRenderFromToolItem(item: {
   readonly toolName: string | null | undefined;
   readonly output?: unknown;
 }): HtmlRenderReference | undefined {
+  const resolved = resolveT3McpToolId(item.toolName);
   if (
     item.toolName !== OPENCODE_CODE_MODE_TOOL_NAME &&
-    resolveT3McpToolId(item.toolName) !== HTML_RENDER_TOOL_NAME
+    resolved !== HTML_RENDER_TOOL_NAME &&
+    resolved !== REPLY_TO_MESSAGE_TOOL_NAME
   ) {
     return undefined;
   }
@@ -331,7 +351,45 @@ export function sentMessageFromToolItem(item: {
     return undefined;
   }
   const output = compactDynamicToolOutput(item.output);
-  return output?.isError ? undefined : output?.sentMessage;
+  return output?.isError || output?.replyTo !== undefined ? undefined : output?.sentMessage;
+}
+
+function readMessageReplyTarget(value: unknown): MessageReplyTarget | undefined {
+  if (!Predicate.isObject(value)) return undefined;
+  const messageId = boundedId(value.messageId);
+  if (messageId === undefined || typeof value.text !== "string") return undefined;
+  const text = value.text.trim().slice(0, REPLY_TO_PREVIEW_MAX_LENGTH);
+  const rawAuthor = typeof value.author === "string" ? value.author.trim() : "";
+  const author =
+    rawAuthor.length > 0 && rawAuthor.length <= REPLY_TO_AUTHOR_MAX_LENGTH ? rawAuthor : undefined;
+  return {
+    messageId,
+    text,
+    ...(author !== undefined ? { author } : {}),
+  };
+}
+
+/** An iMessage-style reply `d7_reply_to_message` attached to an earlier user message. */
+export function messageReplyFromToolItem(item: {
+  readonly toolName: string | null | undefined;
+  readonly output?: unknown;
+}): MessageReply | undefined {
+  if (
+    item.toolName !== OPENCODE_CODE_MODE_TOOL_NAME &&
+    resolveT3McpToolId(item.toolName) !== REPLY_TO_MESSAGE_TOOL_NAME
+  ) {
+    return undefined;
+  }
+  const output = compactDynamicToolOutput(item.output);
+  if (output?.isError || output?.replyTo === undefined) return undefined;
+  const text = output.sentMessage;
+  const htmlRender = output.htmlRender;
+  if (text === undefined && htmlRender === undefined) return undefined;
+  return {
+    replyTo: output.replyTo,
+    ...(text !== undefined ? { text } : {}),
+    ...(htmlRender !== undefined ? { htmlRender } : {}),
+  };
 }
 
 /** The thread-owned file `preview_recording_stop` stored for the agent. */

@@ -324,6 +324,8 @@
   "d3a26798256de86d": [["count", "plural", { "one": ["Versucht, ", ["count"], " HTML-Seite zu rendern"], "other": ["Versucht, ", ["count"], " HTML-Seiten zu rendern"] }]],
   "2fdb19ea67ff5c1b": [["count", "plural", { "one": [["count"], " Nachricht gesendet"], "other": [["count"], " Nachrichten gesendet"] }]],
   "d614e1263207ab30": [["count", "plural", { "one": ["Versucht, ", ["count"], " Nachricht zu senden"], "other": ["Versucht, ", ["count"], " Nachrichten zu senden"] }]],
+  "b7701a09ddc8b942": [["count", "plural", { "one": ["Auf ", ["count"], " Nachricht geantwortet"], "other": ["Auf ", ["count"], " Nachrichten geantwortet"] }]],
+  "88d4b3f839a304b8": [["count", "plural", { "one": ["Versucht, auf ", ["count"], " Nachricht zu antworten"], "other": ["Versucht, auf ", ["count"], " Nachrichten zu antworten"] }]],
   "8c1d2bab52241228": [["count", "plural", { "one": ["Threads ", ["count"], "-mal aufgelistet"], "other": ["Threads ", ["count"], "-mal aufgelistet"] }]],
   "5939640a1b139c05": [["count", "plural", { "one": ["Versucht, Threads ", ["count"], "-mal aufzulisten"], "other": ["Versucht, Threads ", ["count"], "-mal aufzulisten"] }]],
   "231ec63090e5651e": [["count", "plural", { "one": ["Aufgabenstatus ", ["count"], "-mal geprüft"], "other": ["Aufgabenstatus ", ["count"], "-mal geprüft"] }]],
@@ -2207,6 +2209,9 @@
     ["status", "select", { "completed": "HTML-Seite gerendert", "declined": "Rendern einer HTML-Seite abgelehnt", "failed": "HTML-Seite konnte nicht gerendert werden", "inProgress": "HTML-Seite wird gerendert", "other": "HTML-Seite wird gerendert", "stopped": "Rendern einer HTML-Seite abgebrochen" }]
   ],
   "cee760b7b971a842": [["status", "select", { "completed": "Nachricht gesendet", "declined": "Senden einer Nachricht abgelehnt", "failed": "Nachricht konnte nicht gesendet werden", "inProgress": "Nachricht wird gesendet", "other": "Nachricht wird gesendet", "stopped": "Senden einer Nachricht abgebrochen" }]],
+  "4daf9605b6e17471": [
+    ["status", "select", { "completed": "Auf eine Nachricht geantwortet", "declined": "Antwort auf eine Nachricht abgelehnt", "failed": "Antwort auf eine Nachricht fehlgeschlagen", "inProgress": "Antwortet auf eine Nachricht", "other": "Antwortet auf eine Nachricht", "stopped": "Antwort auf eine Nachricht gestoppt" }]
+  ],
   "946012c2d263ccd3": "Denkt nach",
   "e9425ec49c42b470": "Gedanke",
   "547f96861c267f10": "Datei gelesen",
@@ -5257,6 +5262,7 @@
   "2df76011417604dd": "Dieser Thread wird in einem leeren Ordner fortgesetzt. Der Gesprächsverlauf bleibt erhalten.",
   "7ac4455553fe632a": "Weiter",
   "2eb5dc55455e0d27": "(leere Antwort)",
+  "e3a14c74f49ef183": "Zur ursprünglichen Nachricht springen",
   "afe99176d9110617": "Ab dieser Antwort forken",
   "11fc20f20336b19a": "Auf diese Antwort antworten",
   "72f8e14b1246d224": "Auf diese Antwort antworten",
@@ -13907,6 +13913,7 @@
   "83bc9796fad60772": "Frage konnte nicht erneut geöffnet werden",
   "844cea36721e694a": "Edit goal",
   "8485714b9b1adfcc": "Home-Bildschirm-Widgets werden auf dieser Plattform nicht unterstützt. Die nächste Version der D7-App für Handys kann dieses Widget hinzufügen.",
+  "d9a6b77650ea81c2": "Anhang",
   "84e3afe64fd53ccc": ["Following ", { "i": 1, "v": "v" }],
   "85669cdace79fec7": "Show Orb",
   "856889d9b5d83593": "In a thread",

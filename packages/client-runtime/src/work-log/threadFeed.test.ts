@@ -167,6 +167,39 @@ it("finds text an agent sent with send_to_user by its item id", () => {
   expect(feed.some((entry) => threadFeedEntryMatchesSource(entry, item.id))).toBe(true);
 });
 
+it("keeps d7_reply_to_message replies out of work folds and findable by item id", () => {
+  const replyItem: OrchestrationV2TurnItem = {
+    ...base("reply-1", "2026-08-29T00:00:02.000Z", 2),
+    type: "dynamic_tool",
+    toolName: "mcp__t3-code__d7_reply_to_message",
+    input: {},
+    output: {
+      replyTo: { messageId: "user-1", text: "Why SQLite?" },
+      sentMessage: "SQLite keeps local state fast.",
+      htmlRender: { attachmentId: "att-1-html", title: "Benchmark", height: 240 },
+    },
+  };
+  const feed = buildThreadFeed([
+    projected(userMessage(), 0),
+    projected(command(), 1),
+    projected(replyItem, 2),
+    projected(assistantMessage(), 3),
+  ]);
+  const replyEntry = feed.find((entry) => entry.type === "message-reply");
+  expect(replyEntry).toMatchObject({
+    type: "message-reply",
+    itemId: replyItem.id,
+    reply: {
+      replyTo: { messageId: "user-1", text: "Why SQLite?" },
+      text: "SQLite keeps local state fast.",
+      htmlRender: { attachmentId: "att-1-html", title: "Benchmark", height: 240 },
+    },
+  });
+  expect(feed.some((entry) => threadFeedEntryMatchesSource(entry, replyItem.id))).toBe(true);
+  const presented = deriveThreadFeedPresentation(feed, null, new Set());
+  expect(presented.some((entry) => entry.type === "message-reply")).toBe(true);
+});
+
 it("finds a cited HTML preview by its tool item id", () => {
   const item: OrchestrationV2TurnItem = {
     ...base("chart", "2026-08-29T00:00:00.000Z", 1),

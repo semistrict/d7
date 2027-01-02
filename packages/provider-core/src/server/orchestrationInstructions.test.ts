@@ -1,6 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 
 import {
+  mayContainT3PromptInstructions,
   stripT3PromptInstructions,
   T3_CODE_BROWSER_TOOL_INSTRUCTIONS,
   T3_CODE_DEVICE_TOOL_INSTRUCTIONS,
@@ -8,6 +9,7 @@ import {
   t3AcpPromptWithInstructions,
   t3OrchestrationPrompt,
   t3OrchestrationSystemPrompt,
+  withSteeredMessageReplyNote,
 } from "./orchestrationInstructions.ts";
 import { buildRuntimeInstructions } from "./runtimeInstructions.ts";
 
@@ -232,5 +234,28 @@ describe("T3 device instructions", () => {
 
     const prose = "Why does <t3_code_instructions> show up in chat?";
     assert.equal(stripT3PromptInstructions(prose), prose);
+  });
+
+  it("appends and strips steered message reply notes across plain, ACP, and runtime-wrapped prompts", () => {
+    const steered = withSteeredMessageReplyNote("msg_steer_1", "Wait, why SQLite?");
+    assert.include(steered, "d7_reply_to_message");
+    assert.include(steered, '"msg_steer_1"');
+    assert.isTrue(mayContainT3PromptInstructions(steered));
+    assert.equal(stripT3PromptInstructions(steered), "Wait, why SQLite?");
+
+    const wrappedAcp = t3AcpPromptWithInstructions({
+      prompt: steered,
+      state: {
+        interactionMode: "default",
+        hasT3Mcp: true,
+        hasDeviceTools: false,
+        hasBrowserTools: false,
+      },
+    });
+    assert.equal(stripT3PromptInstructions(wrappedAcp), "Wait, why SQLite?");
+
+    const runtimeBlock = buildRuntimeInstructions({ harness: "acpRegistry", model: "default" });
+    assert.equal(stripT3PromptInstructions(`${steered}\n${runtimeBlock}`), "Wait, why SQLite?");
+    assert.equal(withSteeredMessageReplyNote("msg_empty", "   "), "   ");
   });
 });

@@ -22,7 +22,7 @@ import {
 } from "@t3tools/client-runtime/state/threads";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { markdownWithCodexArtifactTemplateNames } from "@t3tools/shared/codexArtifactTemplatesMarkdown";
-import { T, useGT, useLocale, useMessages } from "gt-react-native";
+import { msg, T, useGT, useLocale, useMessages } from "gt-react-native";
 import { useEffect, useEffectEvent, useRef, useState, useSyncExternalStore } from "react";
 import type * as React from "react";
 import { AppState, Pressable, ScrollView, View } from "react-native";
@@ -181,6 +181,25 @@ function LinkedThreadEntry(props: {
         markdown={markdownWithCodexArtifactTemplateNames(entry.text, m)}
         textStyle={styles.nativeTextStyle}
       />
+    );
+  }
+  if (entry.type === "message-reply") {
+    return (
+      <View className="gap-1.5">
+        <View className="max-w-[88%] self-start rounded-2xl rounded-bl-md border border-border/70 bg-user-bubble/70 px-3 py-1.5">
+          <Text numberOfLines={3} className="text-xs text-user-bubble-foreground/80">
+            {entry.reply.replyTo.text || m(msg("Attachment"))}
+          </Text>
+        </View>
+        {entry.reply.text ? (
+          <View className="rounded-2xl border border-border bg-card px-3 py-2">
+            <SelectableMarkdownText
+              markdown={markdownWithCodexArtifactTemplateNames(entry.reply.text, m)}
+              textStyle={styles.nativeTextStyle}
+            />
+          </View>
+        ) : null}
+      </View>
     );
   }
   if (entry.type !== "message" || entry.message.text.trim() === "") return null;

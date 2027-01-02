@@ -9,11 +9,14 @@ import {
   type OrchestrationV2RunAttempt,
   withMessageSenderNote,
 } from "@t3tools/contracts/orchestrationV2";
+import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
+import { withSteeredMessageReplyNote } from "@t3tools/provider-core/server/orchestrationInstructions";
 import type { ProviderAdapterSessionRuntime } from "@t3tools/provider-core/server/ProviderAdapter";
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
 import { isSlashCommand } from "@t3tools/shared/composerTrigger";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 
 import { hasClaudeSkillMention } from "../provider/Drivers/ClaudeSkillDispatch.ts";
 import { isSlashCommandMessage } from "./ContextHandoffDelivery.ts";
@@ -151,9 +154,29 @@ export const restartSteerPrompt = Effect.fn("ProviderTurnStartService.restartSte
             )
             .toSorted((a, b) => a.ordinal - b.ordinal)
         : [];
+    const mcpSessionsOption = yield* Effect.serviceOption(McpProviderSessions.McpProviderSessions);
+    const hasT3Mcp =
+      attempt.reason === "steering_restart" &&
+      Option.isSome(mcpSessionsOption) &&
+      (yield* mcpSessionsOption.value.read(providerMessage.threadId)) !== undefined;
     const promptMessages = [...carriedSteers, providerMessage];
     const promptText = promptMessages
-      .map((part, index) => promptPartText(part, promptMessages[index - 1]?.createdBy))
+      .map((part, index) => {
+        const rendered = promptPartText(part, promptMessages[index - 1]?.createdBy);
+        if (
+          !hasT3Mcp ||
+          part.createdBy !== "user" ||
+          part.scheduledTaskId !== undefined ||
+          ("delegatedCompletion" in part && part.delegatedCompletion !== undefined) ||
+          ("notification" in part && part.notification !== undefined) ||
+          isSlashCommand({ text: part.text, attachments: part.attachments }) ||
+          isProviderCommand({ text: part.text })
+        ) {
+          return rendered;
+        }
+        const messageId = "messageId" in part ? part.messageId : part.id;
+        return withSteeredMessageReplyNote(messageId, rendered);
+      })
       .join("\n\n");
     const promptAttachments = promptMessages.flatMap((part) => part.attachments);
     return {

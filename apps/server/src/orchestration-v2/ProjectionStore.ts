@@ -140,6 +140,7 @@ import { MCP_APP_OUTPUT_KEY } from "@t3tools/shared/mcpApp";
 import {
   homeWidgetIdFromToolItem,
   htmlRenderFromToolItem,
+  messageReplyFromToolItem,
   sentMessageFromToolItem,
   workstreamCloseSuggestionFromToolItem,
 } from "@t3tools/shared/toolOutput";
@@ -3081,7 +3082,11 @@ export function isQuietRunForShell(
 
 /** A tool call that showed the user a message or page, which counts as the run's reply. */
 function isToolReply(item: { readonly toolName: string | null; readonly output?: unknown }) {
-  return sentMessageFromToolItem(item) !== undefined || htmlRenderFromToolItem(item) !== undefined;
+  return (
+    sentMessageFromToolItem(item) !== undefined ||
+    htmlRenderFromToolItem(item) !== undefined ||
+    messageReplyFromToolItem(item) !== undefined
+  );
 }
 
 const decodeQuietRunTools = Schema.decodeEffect(
@@ -3289,7 +3294,7 @@ const INLINE_WORK_OUTPUT = new RegExp(
 );
 const TOOL_NAME_PREFIX = /"toolName":"/i;
 const INLINE_TOOL_NAME =
-  /(?:delegate.task|send.to.user|t3.widget.set|d7.suggest.close.workstream)"/is;
+  /(?:delegate.task|send.to.user|d7.reply.to.message|t3.widget.set|d7.suggest.close.workstream)"/is;
 
 const isInlineWorkOutput = (payloadJson: string) => {
   if (INLINE_WORK_OUTPUT.test(payloadJson)) return true;

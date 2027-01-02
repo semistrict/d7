@@ -5,7 +5,10 @@ import {
   compactDynamicToolOutput,
   compactT3McpToolOutput,
   homeWidgetIdFromToolItem,
+  htmlRenderFromToolItem,
   mcpToolResultOutput,
+  messageReplyFromToolItem,
+  REPLY_TO_MESSAGE_TOOL_NAME,
   SEND_TO_USER_MAX_LENGTH,
   sentMessageFromToolItem,
   toolOutputImages,
@@ -209,5 +212,73 @@ describe("toolOutputImages", () => {
         { type: "image", source: { type: "url", url: "https://example.com/a.png" } },
       ]),
     ).toEqual([]);
+  });
+});
+
+describe("messageReplyFromToolItem", () => {
+  const htmlRender = {
+    attachmentId: "att-thread-1-html",
+    title: "Latency Breakdown",
+    height: 320,
+  };
+  const replyTo = {
+    messageId: "msg-42",
+    text: "Why did we pick SQLite here?",
+    author: "Alex",
+  };
+
+  it("extracts Markdown, HTML, and combined replies without triggering sentMessageFromToolItem", () => {
+    const combinedOutput = {
+      replyTo,
+      sentMessage: "SQLite keeps local-first state fast and zero-config.",
+      htmlRender,
+      message: "Replied directly to the user's message.",
+    };
+    const item = {
+      toolName: `mcp__t3-code__${REPLY_TO_MESSAGE_TOOL_NAME}`,
+      output: combinedOutput,
+    };
+    expect(messageReplyFromToolItem(item)).toEqual({
+      replyTo,
+      text: "SQLite keeps local-first state fast and zero-config.",
+      htmlRender,
+    });
+    expect(sentMessageFromToolItem(item)).toBeUndefined();
+    // Attachment retention and guest shares reuse htmlRenderFromToolItem for reply HTML.
+    expect(htmlRenderFromToolItem(item)).toEqual(htmlRender);
+
+    const htmlOnlyItem = {
+      toolName: REPLY_TO_MESSAGE_TOOL_NAME,
+      output: { replyTo: { messageId: "msg-43", text: "" }, htmlRender },
+    };
+    expect(messageReplyFromToolItem(htmlOnlyItem)).toEqual({
+      replyTo: { messageId: "msg-43", text: "" },
+      htmlRender,
+    });
+
+    // OpenCode Code Mode wrapper does not misclassify a reply as send_to_user.
+    expect(
+      sentMessageFromToolItem({ toolName: "execute", output: combinedOutput }),
+    ).toBeUndefined();
+    expect(messageReplyFromToolItem({ toolName: "execute", output: combinedOutput })).toEqual({
+      replyTo,
+      text: "SQLite keeps local-first state fast and zero-config.",
+      htmlRender,
+    });
+  });
+
+  it("ignores error outputs and payloads missing both body and HTML", () => {
+    expect(
+      messageReplyFromToolItem({
+        toolName: REPLY_TO_MESSAGE_TOOL_NAME,
+        output: { isError: true, replyTo, sentMessage: "nope" },
+      }),
+    ).toBeUndefined();
+    expect(
+      messageReplyFromToolItem({
+        toolName: REPLY_TO_MESSAGE_TOOL_NAME,
+        output: { replyTo },
+      }),
+    ).toBeUndefined();
   });
 });

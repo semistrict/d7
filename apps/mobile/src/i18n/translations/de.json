@@ -1691,6 +1691,7 @@
   "32dfb3ede9a2a65f": "Navigations-Tabs bearbeiten",
   "32f06393420cf71c": "Um es wieder zu verwenden, musst du es erneut eingeben.",
   "32f0cde520fa2f89": "Automatisierung öffnen",
+  "bc8ccbc339c3b31e": [["count", "plural", { "one": [["count"], " Antwort"], "other": [["count"], " Antworten"] }]],
   "32f47785ff4bbcbc": "Nächsten Samstag",
   "32f50e2de26da758": "Version",
   "32fc3d65c651252d": "Aktion bestätigen",
@@ -5277,6 +5278,7 @@
     ]
   ],
   "9993eae2878cea04": "Kontext wird komprimiert",
+  "e3a14c74f49ef183": "Zur ursprünglichen Nachricht springen",
   "3747e6e245d58110": "Workstream {title} schließen?",
   "1cb2779cb2ec2161": "Öffne Dockyard 7 auf dem Desktop oder im Web, um diesen Workstream zu schließen und seine Threads zu erledigen.",
   "99944d312e54b4b7": "Löse alle Diskussionen vor dem Mergen.",
@@ -7089,6 +7091,9 @@
   "cecfa113874fcc15": "Verfügbar · Relay online",
   "ced6b5dc74e91b82": "Das Relay hat den Status einer anderen Umgebung zurückgegeben.",
   "cee760b7b971a842": [["status", "select", { "completed": "Nachricht gesendet", "declined": "Senden einer Nachricht abgelehnt", "failed": "Nachricht konnte nicht gesendet werden", "inProgress": "Nachricht wird gesendet", "other": "Nachricht wird gesendet", "stopped": "Senden einer Nachricht abgebrochen" }]],
+  "4daf9605b6e17471": [
+    ["status", "select", { "completed": "Auf eine Nachricht geantwortet", "declined": "Antwort auf eine Nachricht abgelehnt", "failed": "Antwort auf eine Nachricht fehlgeschlagen", "inProgress": "Antwortet auf eine Nachricht", "other": "Antwortet auf eine Nachricht", "stopped": "Antwort auf eine Nachricht gestoppt" }]
+  ],
   "ceeec3aac269c31b": "Von überall erreichbar",
   "cf0225a9a4404255": "Die Seitenleiste konnte nicht angezeigt werden",
   "cf022fee5e77cd2f": "Freigabe beenden",
@@ -7340,6 +7345,8 @@
   "d600a23042aca16a": { "d": { "b": { "other": [{ "i": 2, "v": "v" }, " Tabs geöffnet"], "singular": "Ein Tab geöffnet" }, "t": "s" }, "i": 1, "t": "Select" },
   "d6064ab3de2ceb9b": "Diesen Sendeversuch vergessen?",
   "d614e1263207ab30": [["count", "plural", { "one": ["Versucht, ", ["count"], " Nachricht zu senden"], "other": ["Versucht, ", ["count"], " Nachrichten zu senden"] }]],
+  "b7701a09ddc8b942": [["count", "plural", { "one": ["Auf ", ["count"], " Nachricht geantwortet"], "other": ["Auf ", ["count"], " Nachrichten geantwortet"] }]],
+  "88d4b3f839a304b8": [["count", "plural", { "one": ["Versucht, auf ", ["count"], " Nachricht zu antworten"], "other": ["Versucht, auf ", ["count"], " Nachrichten zu antworten"] }]],
   "d625821545e3ae43": "Native Sitzungen",
   "d640091c26cf252c": "Video",
   "d6494eca8dfe4e45": ["Modell-IDs dürfen höchstens ", ["max"], " Zeichen lang sein."],

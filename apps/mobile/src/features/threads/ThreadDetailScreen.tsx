@@ -62,7 +62,11 @@ import {
   deriveContentSideInsets,
   type NativeLayoutMetrics,
 } from "../../lib/reserved-regions";
-import { htmlRenderFromToolItem, sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
+import {
+  htmlRenderFromToolItem,
+  messageReplyFromToolItem,
+  sentMessageFromToolItem,
+} from "@t3tools/shared/toolOutput";
 import type { AssistantCitation } from "@t3tools/contracts/assistantCitations";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type {
@@ -1140,6 +1144,7 @@ function ThreadDetailBody(
             (item.type === "dynamic_tool" &&
               item.status === "completed" &&
               (sentMessageFromToolItem(item) !== undefined ||
+                messageReplyFromToolItem(item) !== undefined ||
                 htmlRenderFromToolItem(item) !== undefined)))
         );
       }),

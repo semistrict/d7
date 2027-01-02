@@ -3618,3 +3618,79 @@ it("fills a secret request field that holds only whitespace from a composer past
   expect(filled).toBe(true);
   expect(input.value).toBe("sk-test-dummy-value");
 });
+
+it("renders an iMessage-style reply quoting the original steered question with Markdown and HTML", async () => {
+  const steeredId = "msg-steered-question";
+  const replyId = "item-reply-1";
+  const entries: ReadonlyArray<Entry> = [
+    message("Refactor the storage layer and run the test suite.", {}, "msg-initial"),
+    message(
+      "Wait, why did we choose SQLite over Postgres here?",
+      { inputIntent: "steer" },
+      steeredId,
+    ),
+    {
+      id: replyId,
+      kind: "message-reply",
+      createdAt: CREATED_AT,
+      runId: null,
+      reply: {
+        replyTo: {
+          messageId: steeredId,
+          text: "Wait, why did we choose SQLite over Postgres here?",
+        },
+        text: "We picked **SQLite** because local-first state needs zero setup and fast single-file reads (`statev2.sqlite`).",
+        htmlRender: {
+          attachmentId: "att-reply-chart-html",
+          title: "Storage Comparison",
+          height: 160,
+        },
+      },
+    },
+  ];
+
+  await using _screen = await render(
+    <div style={{ width: 760, height: 640 }}>
+      <MessagesTimeline
+        {...baseProps()}
+        timelineEntries={entries}
+        renderHtmlRender={(row) => (
+          <div data-testid="reply-html-render">{row.htmlRender.title}</div>
+        )}
+      />
+    </div>,
+    { router: false },
+  );
+
+  // Quoted original question bubble is brought down and attached to the reply body.
+  const quoteButton = document.querySelector<HTMLButtonElement>(
+    `button[data-message-reply-quote="${steeredId}"]`,
+  );
+  expect(quoteButton?.textContent).toContain("Wait, why did we choose SQLite over Postgres here?");
+
+  // Reply body renders full Markdown and inline HTML together.
+  const replyBody = document.querySelector<HTMLElement>("[data-message-reply-body]");
+  expect(replyBody?.querySelector("strong")?.textContent).toBe("SQLite");
+  expect(replyBody?.querySelector("code")?.textContent).toBe("statev2.sqlite");
+  expect(replyBody?.querySelector('[data-testid="reply-html-render"]')?.textContent).toBe(
+    "Storage Comparison",
+  );
+
+  // Original steered user bubble shows a subtle reply indicator linking down to the reply.
+  const replyIndicator = document.querySelector<HTMLButtonElement>(
+    'button[data-user-message-replies="1"]',
+  );
+  expect(replyIndicator?.textContent).toContain("1 reply");
+
+  // Clicking the quoted bubble jumps to and highlights the original steered user message.
+  await click(quoteButton!);
+  const steeredBubble = document.querySelector<HTMLElement>(
+    `[data-message-id="${steeredId}"] [data-user-message-bubble=""]`,
+  );
+  expect(steeredBubble?.className).toContain("ring-2");
+
+  // Clicking the reply indicator on the user bubble jumps back down and highlights the reply.
+  await click(replyIndicator!);
+  const highlightedReply = document.querySelector<HTMLElement>('[data-message-reply-body=""]');
+  expect(highlightedReply?.className).toContain("ring-2");
+});

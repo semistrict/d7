@@ -18,10 +18,17 @@ import * as HtmlRender from "../../../htmlRender/HtmlRender.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 
-const Html = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(512_000));
+export const Html = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(512_000));
 
-const HtmlPath = Schema.String.annotate({
+export const HtmlPath = Schema.String.annotate({
   description: "Absolute path to a full HTML document, not a fragment.",
+});
+
+export const HtmlRenderResultSchema = Schema.Struct({
+  attachmentId: Schema.String,
+  title: Schema.String,
+  height: Schema.Number,
+  heights: Schema.optional(Schema.Array(Schema.Tuple([Schema.Int, Schema.Int]))),
 });
 
 const PAGE_RULES = [

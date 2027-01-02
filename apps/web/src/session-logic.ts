@@ -30,7 +30,9 @@ import {
   homeWidgetIdFromToolItem,
   htmlRenderFromToolItem,
   mcpAppFromToolItem,
+  messageReplyFromToolItem,
   sentMessageFromToolItem,
+  type MessageReply,
   workstreamCloseSuggestionFromToolItem,
 } from "@t3tools/shared/toolOutput";
 import {
@@ -153,6 +155,13 @@ export type TimelineEntry = (
       readonly createdAt: string;
       readonly runId: RunId | null;
       readonly text: string;
+    }
+  | {
+      readonly id: string;
+      readonly kind: "message-reply";
+      readonly createdAt: string;
+      readonly runId: RunId | null;
+      readonly reply: MessageReply;
     }
   | {
       readonly id: string;
@@ -709,6 +718,23 @@ export function deriveTimelineEntriesFromVisibleTurnItems(
         createdAt,
         historyOrdinal: item.ordinal,
         proposedPlan,
+        ...attemptMetadata,
+      });
+      continue;
+    }
+
+    const messageReply =
+      item.type === "dynamic_tool" && item.status === "completed"
+        ? messageReplyFromToolItem(item)
+        : undefined;
+    if (messageReply !== undefined) {
+      entries.push({
+        id: item.id,
+        kind: "message-reply",
+        createdAt,
+        historyOrdinal: item.ordinal,
+        runId: item.runId,
+        reply: messageReply,
         ...attemptMetadata,
       });
       continue;

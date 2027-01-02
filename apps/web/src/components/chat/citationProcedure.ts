@@ -1,6 +1,10 @@
 import { useAtomValue } from "@effect/atom-react";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
-import { htmlRenderFromToolItem, sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
+import {
+  htmlRenderFromToolItem,
+  messageReplyFromToolItem,
+  sentMessageFromToolItem,
+} from "@t3tools/shared/toolOutput";
 import type * as Effect from "effect/Effect";
 import * as Atom from "effect/reactivity/Atom";
 import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
@@ -111,6 +115,7 @@ export function resolveCitationPhase(input: {
       (entry.kind === "message" && entry.message.id === input.messageId) ||
       ((entry.kind === "html-render" ||
         entry.kind === "sent-message" ||
+        entry.kind === "message-reply" ||
         entry.kind === "proposed-plan") &&
         entry.id === input.messageId),
   );
@@ -122,6 +127,7 @@ export function resolveCitationPhase(input: {
       (candidate.kind === "message" && candidate.message.id === input.messageId) ||
       ((candidate.kind === "html-render" ||
         candidate.kind === "sent-message" ||
+        candidate.kind === "message-reply" ||
         candidate.kind === "proposed-plan") &&
         candidate.id === input.messageId),
   );
@@ -163,6 +169,7 @@ export function citedThreadSnapshot(input: {
         item.id === input.messageId &&
         item.status === "completed" &&
         (sentMessageFromToolItem(item) !== undefined ||
+          messageReplyFromToolItem(item) !== undefined ||
           htmlRenderFromToolItem(item) !== undefined)),
   )?.item;
   const deferredTurnFolds = input.thread.projection.visibleTurnItems.filter(

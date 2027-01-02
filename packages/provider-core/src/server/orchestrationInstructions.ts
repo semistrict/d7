@@ -61,7 +61,8 @@ ${widgetRouting ? WIDGET_ROUTING : ""}${themeRouting ? THEME_ROUTING : ""}- ${
   `### Asking the user
 
 - Whenever you stop to ask the user a question, you MUST call T3 Code's \`ask_user_question\` tool (not a native harness ask tool) instead of ending your turn with a plain-text question in chat. This applies to every user question: choosing next steps ("what next?"), binary confirmations, or open-ended clarifications (offer 2+ concrete choices; an "Other" free-text option is added automatically). Exceptions: the user explicitly told you not to use the tool, \`request_secret\` applies for a secret/credential, or the user dismissed the prompt so you are pausing to discuss.
-- Why: a plain-text question stalls the thread if the user is away. Calling \`ask_user_question\` shows an interactive prompt if they are present and returns \`user_inactive\` after 3 minutes if they are away, so you can call \`record_question_assumption\` (with \`questionId\`, chosen option(s), and reasoning) to keep making progress autonomously when safe, or \`keep_question_open\` and end your turn when their answer is genuinely required.`,
+- Why: a plain-text question stalls the thread if the user is away. Calling \`ask_user_question\` shows an interactive prompt if they are present and returns \`user_inactive\` after 3 minutes if they are away, so you can call \`record_question_assumption\` (with \`questionId\`, chosen option(s), and reasoning) to keep making progress autonomously when safe, or \`keep_question_open\` and end your turn when their answer is genuinely required.
+- Replying to a steered user message mid-turn: when the user sends a question or aside while you are still working and you will continue working afterward, call \`d7_reply_to_message\` (with Markdown \`message\`, an \`html\` page previewed via \`html_preview\`, or both) so your answer appears attached to their quoted message instead of buried in tool output. Do not repeat that answer in your final reply, and do not use \`d7_reply_to_message\` for ordinary turn-ending replies or routine status notes.`,
   `### Visuals and preview
 
 - Answer data with a trend or comparison with a chart and show any visual asked for here: pass an HTML file or inline HTML to \`html_preview\`, then \`html_render\`. A screenshot file or text reply doesn't show it. Never start a server for it. Local images: absolute paths, unresized. Page tools write only on user request. Never use them to show results. An image to post, send or use elsewhere: a \`.png\` file path, never \`html_render\`.
@@ -195,7 +196,35 @@ const T3_PROMPT_START = /^<(?:user_request|t3_code(?:_orchestration)?_instructio
 const T3_PROMPT_INSTRUCTIONS_ENVELOPE =
   /^<t3_code(?:_orchestration)?_instructions>[\s\S]*?<\/t3_code(?:_orchestration)?_instructions>\s*<user_request>(?:\r?\n([\s\S]*)\r?\n|([\s\S]*))<\/user_request>(?=\s*$|\s*<runtime_info>)/d;
 const T3_RUNTIME_START = "<runtime_info>In case you're asked: you are running in T3 Code";
+const T3_STEERED_MESSAGE_OPEN = '<t3_steered_message id="';
+const T3_STEERED_MESSAGE_CLOSE = "</t3_steered_message>";
 const FEEDBACK_LINES = Object.values(AGENT_FEEDBACK_INSTRUCTIONS).filter((line) => line !== "");
+
+/**
+ * Appends a subtle hidden reminder to a mid-turn steered user message sent to the provider so the
+ * agent knows its `messageId` and can reply inline with `d7_reply_to_message` while continuing work.
+ * Never persisted to the user-visible message and stripped if echoed or replayed by a provider.
+ */
+export function withSteeredMessageReplyNote(messageId: string, text: string): string {
+  if (text.trim() === "") return text;
+  const escapedId = messageId.replaceAll("&", "&amp;").replaceAll('"', "&quot;");
+  return `${text}\n\n${T3_STEERED_MESSAGE_OPEN}${escapedId}">The user steered this message while you are still working. If it asks a question or warrants a direct reply while you keep working, call \`d7_reply_to_message\` with \`messageId: ${JSON.stringify(messageId)}\` (supports Markdown \`message\` and/or \`html\`) so your answer attaches cleanly to their message.${T3_STEERED_MESSAGE_CLOSE}`;
+}
+
+function stripTrailingSteeredMessageRange(
+  text: string,
+  start: number,
+  end: number,
+): readonly [start: number, end: number] {
+  const slice = text.slice(start, end);
+  if (!slice.endsWith(T3_STEERED_MESSAGE_CLOSE)) return [start, end];
+  const open = slice.lastIndexOf(T3_STEERED_MESSAGE_OPEN);
+  if (open === -1) return [start, end];
+  const openEnd = slice.indexOf('">', open + T3_STEERED_MESSAGE_OPEN.length);
+  if (openEnd === -1 || /[\r\n]/.test(slice.slice(open, openEnd))) return [start, end];
+  const before = slice.slice(0, open).replace(/(?:\r?\n)+$/, "");
+  return [start, start + before.length];
+}
 
 /** Skips an optional `open...close` section; indexOf keeps the scan linear. */
 const skipSection = (text: string, open: string, close: string): string | null => {
@@ -241,22 +270,37 @@ function requestFirstRange(text: string): readonly [start: number, end: number] 
   return rest === "" || isT3RuntimeBlock(rest) ? [T3_REQUEST_OPEN.length, end] : undefined;
 }
 
-/** The display cut can split the envelope or a trailing runtime block. */
+/** The display cut can split the envelope or a trailing runtime/steer block. */
 export function mayContainT3PromptInstructions(text: string): boolean {
-  return T3_PROMPT_START.test(text) || text.includes(T3_RUNTIME_START);
+  return (
+    T3_PROMPT_START.test(text) ||
+    text.includes(T3_RUNTIME_START) ||
+    text.includes(T3_STEERED_MESSAGE_OPEN)
+  );
 }
 
 /** Where the user's own text sits in an echoed or replayed prompt; all of `text` when T3 added nothing. */
 export function t3UserTextRange(text: string): readonly [start: number, end: number] {
   const requestFirst = requestFirstRange(text);
-  if (requestFirst !== undefined) return requestFirst;
+  if (requestFirst !== undefined) {
+    return stripTrailingSteeredMessageRange(text, requestFirst[0], requestFirst[1]);
+  }
   const instructionsFirst = T3_PROMPT_INSTRUCTIONS_ENVELOPE.exec(text)?.indices;
   const instructionsFirstRequest = instructionsFirst?.[1] ?? instructionsFirst?.[2];
-  if (instructionsFirstRequest !== undefined) return instructionsFirstRequest;
+  if (instructionsFirstRequest !== undefined) {
+    return stripTrailingSteeredMessageRange(
+      text,
+      instructionsFirstRequest[0],
+      instructionsFirstRequest[1],
+    );
+  }
   // ACP can append changed runtime instructions to a plain follow-up without a separator.
   const start = text.lastIndexOf(T3_RUNTIME_START);
-  if (start === -1 || !isT3RuntimeBlock(text.slice(start))) return [0, text.length];
-  return [0, text.slice(0, start).replace(/(?:^\s+|\r?\n)$/, "").length];
+  if (start === -1 || !isT3RuntimeBlock(text.slice(start))) {
+    return stripTrailingSteeredMessageRange(text, 0, text.length);
+  }
+  const runtimeTrimmedEnd = text.slice(0, start).replace(/(?:^\s+|\r?\n)$/, "").length;
+  return stripTrailingSteeredMessageRange(text, 0, runtimeTrimmedEnd);
 }
 
 /** Unwraps T3's prompt envelope and drops its runtime block when a provider echoes or replays a user prompt. */
