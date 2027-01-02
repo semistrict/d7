@@ -100,6 +100,7 @@ export type T3McpToolSummaryAction =
   | "html-preview"
   | "html-render"
   | "send-to-user"
+  | "message-reply"
   | "feedback"
   | "tool-search"
   | "workstream-read"
@@ -530,6 +531,7 @@ const T3_MCP_TOOL_DEFINITIONS = {
   html_preview: tool(["Preview", "Previewing", "Previewed", "an HTML page"], "html-preview"),
   html_render: tool(["Render", "Rendering", "Rendered", "an HTML page"], "html-render"),
   send_to_user: tool(["Send", "Sending", "Sent", "a message"], "send-to-user"),
+  d7_reply_to_message: tool(["Reply", "Replying", "Replied", "to a message"], "message-reply"),
   t3_feedback: tool(["Write", "Writing", "Wrote", "D7 feedback"], "feedback"),
   tool_search: tool(["Search", "Searching", "Searched", "D7 tools"], "tool-search"),
   d7_transact: tool(["Use", "Using", "Used", "Dockyard 7"], "workstream-read"),

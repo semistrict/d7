@@ -235,6 +235,7 @@ export class HtmlRender extends Context.Service<
         readonly title: string;
         readonly height: number;
         readonly localImages: boolean;
+        readonly recordSessionCache?: boolean | undefined;
       },
     ) => Effect.Effect<
       HtmlRenderReference,
@@ -722,8 +723,10 @@ const make = Effect.gen(function* () {
       readonly title: string;
       readonly height: number;
       readonly localImages: boolean;
+      readonly recordSessionCache?: boolean | undefined;
     },
   ) {
+    const recordSessionCache = input.recordSessionCache !== false;
     const source = yield* readSource(input);
     const html = yield* prepare(source, input.localImages);
     // The `-html` id suffix makes the asset route serve it as a sandboxed text/html document.
@@ -764,6 +767,9 @@ const make = Effect.gen(function* () {
           ...baseReference,
           ...(measured === undefined ? {} : { heights: measured.heights }),
         };
+        if (!recordSessionCache) {
+          return Effect.succeed(reference);
+        }
         return mcpSessions
           .recordHtmlRender(
             input.threadId,
@@ -782,7 +788,13 @@ const make = Effect.gen(function* () {
         Effect.all(
           [
             removeAttachmentFiles(fileSystem, filePath).pipe(Effect.ignore),
-            mcpSessions.takeHtmlRender(input.threadId, input, baseReference).pipe(Effect.ignore),
+            ...(recordSessionCache
+              ? [
+                  mcpSessions
+                    .takeHtmlRender(input.threadId, input, baseReference)
+                    .pipe(Effect.ignore),
+                ]
+              : []),
           ],
           { discard: true },
         ),

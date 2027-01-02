@@ -66,6 +66,9 @@ export interface TimelineRowSharedState {
   citationRequest: AssistantCitationTarget | null;
   /** Absent hides "Reply", as in the guest view. */
   onReplyToResponse: ((response: ResponseContextRecord) => boolean) | undefined;
+  onJumpToMessage?: ((targetId: string) => void) | undefined;
+  replyIdsByMessageId?: ReadonlyMap<string, ReadonlyArray<string>> | undefined;
+  highlightedJumpRowId?: string | null | undefined;
   listRef: React.RefObject<LegendListRef | null>;
   timestampFormat: TimestampFormat;
   routeThreadKey: string;

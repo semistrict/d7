@@ -107,8 +107,10 @@ import {
   compactDynamicToolOutput,
   homeWidgetIdFromToolItem,
   htmlRenderFromToolItem,
+  messageReplyFromToolItem,
   sentMessageFromToolItem,
   mcpAppFromToolItem,
+  type MessageReply,
   workstreamCloseSuggestionFromToolItem,
 } from "@t3tools/shared/toolOutput";
 import * as DateTime from "effect/DateTime";
@@ -246,6 +248,15 @@ type RawThreadFeedEntry = (
       readonly text: string;
     }
   | {
+      readonly type: "message-reply";
+      readonly id: string;
+      readonly createdAt: string;
+      readonly runId: RunId | null;
+      /** Citations and jumps name the tool item, as replies have no separate message id. */
+      readonly itemId: TurnItemId;
+      readonly reply: MessageReply;
+    }
+  | {
       readonly type: "mcp-app";
       readonly id: string;
       readonly createdAt: string;
@@ -286,6 +297,7 @@ type ThreadFeedEntryContent =
           | "home-widget"
           | "workstream-close-suggestion"
           | "sent-message"
+          | "message-reply"
           | "mcp-app";
       }
     >
@@ -1513,7 +1525,11 @@ export function threadFeedEntryMatchesSource(
   sourceId: string,
 ): boolean {
   if (entry.type === "message") return entry.id === sourceId;
-  if (entry.type === "sent-message" || entry.type === "html-render")
+  if (
+    entry.type === "sent-message" ||
+    entry.type === "message-reply" ||
+    entry.type === "html-render"
+  )
     return entry.itemId === sourceId;
   if (entry.type !== "activity-group") return false;
   const item = entry.activities?.[0]?.projectedItem.item;
@@ -1596,6 +1612,7 @@ function feedEntryFoldRunId(entry: ThreadFeedEntry, runlessKey: RunId | null): R
     entry.type === "home-widget" ||
     entry.type === "workstream-close-suggestion" ||
     entry.type === "sent-message" ||
+    entry.type === "message-reply" ||
     entry.type === "mcp-app"
     ? (entry.runId ?? runlessKey)
     : null;
@@ -2144,6 +2161,7 @@ function staysOutOfFold(entry: ThreadFeedEntry): boolean {
     entry.type === "home-widget" ||
     entry.type === "workstream-close-suggestion" ||
     entry.type === "sent-message" ||
+    entry.type === "message-reply" ||
     entry.type === "mcp-app" ||
     (entry.type === "activity-group" &&
       entry.activities.some(
@@ -3807,6 +3825,25 @@ export function buildThreadFeed(
       continue;
     }
     const createdAt = DateTime.formatIso(item.startedAt ?? item.updatedAt);
+    const messageReply =
+      item.type === "dynamic_tool" && item.status === "completed"
+        ? messageReplyFromToolItem(item)
+        : undefined;
+    if (messageReply !== undefined) {
+      const entry: RawThreadFeedEntry = {
+        type: "message-reply",
+        id: `message-reply:${row.visibility}:${row.sourceThreadId}:${row.sourceItemId}`,
+        historyEndOrdinal: item.ordinal,
+        createdAt,
+        runId: item.runId,
+        itemId: item.id,
+        reply: messageReply,
+      };
+      projectedEntriesCache.set(row, { attemptId, locale, entries: [entry] });
+      entries.push(entry);
+      entryRows.push(index);
+      continue;
+    }
     const render =
       item.type === "dynamic_tool" && item.status === "completed"
         ? htmlRenderFromToolItem(item)

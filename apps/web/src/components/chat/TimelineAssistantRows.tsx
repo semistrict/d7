@@ -36,6 +36,7 @@ import { AssistantCitationSource } from "./AssistantCitationSource";
 import { resolveAssistantMessageCopyState } from "./MessagesTimeline.logic";
 import { cn } from "~/lib/utils";
 import { formatChatTimestampTooltip, formatDayAwareTimestamp } from "../../timestampFormat";
+import { textDirection } from "@t3tools/shared/textDirection";
 import { readEnvironmentThreadsWithFamily, readThreadTurnItems } from "../../state/entities";
 import { useV2ItemSupport } from "../../state/v2ItemSupport";
 import { TimelineRowCtx, TimelineRowActivityCtx, type TimelineRow } from "./timelineRowContext";
@@ -195,6 +196,198 @@ export function SentMessageTimelineRow({
           onImageExpand={ctx.onImageExpand}
         />
       </AssistantCitationSource>
+    </div>
+  );
+}
+
+/**
+ * An iMessage-style mid-turn reply from `d7_reply_to_message`: brings down a softened quote of the
+ * original user question connected by a curved reply spine to the agent's full Markdown/HTML reply.
+ */
+export function MessageReplyTimelineRow({
+  row,
+}: {
+  row: Extract<TimelineRow, { kind: "message-reply" }>;
+}) {
+  const ctx = use(TimelineRowCtx);
+  const gt = useGT();
+  const m = useMessages();
+  const activeFind = use(ThreadFindTimelineContext)?.activeFindMatch?.entryId === row.id;
+  const { replyTo, text, htmlRender } = row.reply;
+  const hasText = typeof text === "string" && text.trim().length > 0;
+  const readAloudId = `${ctx.routeThreadKey}:${row.id}`;
+  const { threadRef, onAppFullscreenChange } = ctx;
+  const onFullscreenChange = (fullscreen: boolean) => onAppFullscreenChange(row.id, fullscreen);
+  const selectionAction = (action: typeof ctx.onCiteAssistantText) =>
+    threadRef && action
+      ? (selectedText: string, sourceAnchor?: AssistantCitationSourceAnchor) =>
+          action(htmlRenderCitation(threadRef, row.id, selectedText), sourceAnchor)
+      : undefined;
+  const canJump = ctx.onJumpToMessage !== undefined;
+  const highlighted = ctx.highlightedJumpRowId === row.id;
+
+  const quoteBubble = (
+    <button
+      type="button"
+      disabled={!canJump}
+      onClick={() => ctx.onJumpToMessage?.(replyTo.messageId)}
+      data-message-reply-quote={replyTo.messageId}
+      aria-label={gt`Jump to original message`}
+      className={cn(
+        "group/quote max-w-[85%] rounded-2xl rounded-bl-md border border-border/55 bg-message/70 px-3 py-1.5 text-left text-xs leading-snug text-message-foreground/75 transition-colors",
+        canJump &&
+          "cursor-pointer hover:border-border/90 hover:bg-message hover:text-message-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70 focus-visible:outline-none",
+      )}
+    >
+      {replyTo.author ? (
+        <span className="mb-0.5 block text-2xs font-medium text-muted-foreground">
+          {replyTo.author}
+        </span>
+      ) : null}
+      <span
+        dir={replyTo.text ? textDirection(replyTo.text) : undefined}
+        className={cn("line-clamp-3 break-words", !replyTo.text && "italic text-muted-foreground")}
+      >
+        {replyTo.text || <T>Attachment</T>}
+      </span>
+    </button>
+  );
+
+  return (
+    <div className="group/assistant min-w-0 px-1 py-1" data-message-reply-to={replyTo.messageId}>
+      <MessageAuthorHeading>{APP_BASE_NAME}</MessageAuthorHeading>
+
+      {/* Brought-down quoted original question with top half of curved iMessage spine. */}
+      <div className="relative flex items-start pl-7">
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute top-4 -bottom-2 left-2.5 w-4 rounded-tl-xl border-t-2 border-l-2 border-muted-foreground/25"
+        />
+        {canJump ? (
+          <SharedTooltipTrigger render={quoteBubble} label={gt`Jump to original message`} />
+        ) : (
+          quoteBubble
+        )}
+      </div>
+
+      {/* Agent reply body connected by bottom half of curved iMessage spine. */}
+      <div className="relative mt-1.5 flex items-start pl-6">
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute -top-2 left-2.5 h-6 w-3.5 rounded-bl-xl border-b-2 border-l-2 border-muted-foreground/25"
+        />
+        <div
+          className={cn(
+            "min-w-0 flex-1 rounded-2xl border border-border/70 bg-card/65 px-3.5 py-2.5 transition-shadow duration-300",
+            highlighted && "ring-2 ring-primary/45",
+          )}
+          data-message-reply-body=""
+        >
+          {hasText ? (
+            <div
+              data-thread-find-text="true"
+              ref={readAloudHighlightRoot(readAloudId)}
+              onMouseMove={(event) => hoverReadAloudWord(readAloudId, event.nativeEvent)}
+              onMouseLeave={() => clearReadAloudHover(readAloudId)}
+              onClick={(event) => {
+                const reading = jumpReadAloudOnClick(readAloudId, text, event.nativeEvent);
+                if (reading)
+                  void reading.then(() =>
+                    toastReadAloudError(readAloudId, gt`Could not read aloud`),
+                  );
+              }}
+            >
+              <AssistantCitationSource
+                messageId={MessageId.make(row.id)}
+                {...(threadRef ? { threadRef } : {})}
+                itemKey={row.id}
+                request={ctx.citationRequest}
+                listRef={ctx.listRef}
+              >
+                <ChatMarkdown
+                  text={text}
+                  speechOffsets={ctx.readAloudEnabled}
+                  renderInsights
+                  previewMarkdownFences
+                  cwd={ctx.markdownCwd}
+                  threadRef={threadRef ?? undefined}
+                  lineBreaks={shouldPreserveAssistantLineBreaks(text)}
+                  skills={ctx.skills}
+                  headingLevelOffset={MESSAGE_HEADING_LEVEL}
+                  onUseArtifactTemplate={ctx.onUseArtifactTemplate}
+                  onRunShellCommand={ctx.onRunShellCommand}
+                  onImageExpand={ctx.onImageExpand}
+                />
+              </AssistantCitationSource>
+            </div>
+          ) : null}
+
+          {htmlRender ? (
+            <div className={cn("html-preview-lane relative min-w-0", hasText && "mt-2.5")}>
+              {ctx.renderHtmlRender ? (
+                ctx.renderHtmlRender({
+                  kind: "html-render",
+                  id: row.id,
+                  createdAt: row.createdAt,
+                  htmlRender,
+                })
+              ) : (
+                <AssistantCitationSource
+                  messageId={MessageId.make(row.id)}
+                  itemKey={row.id}
+                  {...(threadRef ? { threadRef } : {})}
+                  request={ctx.citationRequest}
+                  listRef={ctx.listRef}
+                  textInFrame
+                >
+                  <HtmlRenderFrame
+                    onCite={selectionAction(ctx.onCiteAssistantText)}
+                    onAskInSideChat={selectionAction(ctx.onAskAssistantTextInSideChat)}
+                    key={htmlRender.attachmentId}
+                    environmentId={ctx.activeThreadEnvironmentId}
+                    htmlRender={htmlRender}
+                    threadRef={threadRef ?? undefined}
+                    onFullscreenChange={onFullscreenChange}
+                  />
+                </AssistantCitationSource>
+              )}
+              <span
+                aria-hidden
+                data-thread-find-text
+                data-thread-find-visual
+                className={cn(
+                  "pointer-events-none absolute inset-0 rounded-md",
+                  activeFind &&
+                    "outline-2 outline-(color:--app-theme-search-match-active-background,oklch(0.774202_0.151946_74.331))",
+                )}
+              />
+            </div>
+          ) : null}
+        </div>
+      </div>
+
+      <div
+        className={cn(
+          "mt-1 flex items-center gap-2 pl-7 text-xs tabular-nums transition-opacity duration-200",
+          "opacity-0 pointer-coarse:opacity-100 focus-within:opacity-100 group-hover/assistant:opacity-100 has-[[aria-describedby]]:opacity-100",
+        )}
+      >
+        {hasText ? <MessageCopyButton text={text} variant="ghost" /> : null}
+        {hasText ? (
+          <ReadAloudButton
+            id={readAloudId}
+            text={text}
+            environmentId={ctx.activeThreadEnvironmentId}
+            windowsDrivePaths={ctx.windowsDrivePaths}
+          />
+        ) : null}
+        <SharedTooltipTrigger
+          render={<p className="text-muted-foreground text-xs tabular-nums" />}
+          label={formatChatTimestampTooltip(row.createdAt, ctx.timestampFormat, m)}
+        >
+          {formatDayAwareTimestamp(row.createdAt, ctx.timestampFormat, undefined, undefined, m)}
+        </SharedTooltipTrigger>
+      </div>
     </div>
   );
 }

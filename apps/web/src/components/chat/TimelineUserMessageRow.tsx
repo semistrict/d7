@@ -4,7 +4,7 @@ import { InlineAudioPreview } from "../files/InlineAudioPreview";
 import { filePreviewKind } from "@t3tools/shared/filePreview";
 import { voiceMessageDuration } from "@t3tools/shared/speech";
 import type { MarkdownExtensions } from "~/markdown/wordsHast";
-import { part, plural, T, useGT, useMessages, Var } from "gt-react";
+import { msg, part, plural, T, useGT, useMessages, Var } from "gt-react";
 import { findRevealRef } from "./markdownFindContext";
 import {
   type EnvironmentId,
@@ -57,6 +57,7 @@ import {
   ArrowRightIcon,
   CalendarClockIcon,
   ChevronDownIcon,
+  CornerDownRightIcon,
   DownloadIcon,
   EyeIcon,
   type LucideIcon,
@@ -1456,6 +1457,8 @@ function UserTimelineRow({
                   : "bg-message [--code-block-backdrop:var(--message-surface)]"),
           !folded && !mediaOnly && !fileCardsOnly && !audioOnly && "p-3",
           folded && expanded && "w-full",
+          ctx.highlightedJumpRowId === row.id &&
+            "ring-2 ring-primary/45 transition-shadow duration-300",
         )}
         data-user-message-bubble=""
       >
@@ -1643,6 +1646,7 @@ function UserTimelineRow({
           </div>
         ) : null}
       </div>
+      <UserMessageReplyIndicator messageId={row.message.id} />
       {note ? (
         <div className="flex w-full max-w-[80%] min-w-0 flex-wrap-reverse items-center justify-end gap-x-2 pe-1">
           {footerActions}
@@ -1652,6 +1656,34 @@ function UserTimelineRow({
         footerActions
       )}
     </div>
+  );
+}
+
+function UserMessageReplyIndicator({ messageId }: { readonly messageId: MessageId }) {
+  const ctx = use(TimelineRowCtx);
+  const m = useMessages();
+  const replyIds = ctx.replyIdsByMessageId?.get(messageId);
+  if (!replyIds || replyIds.length === 0 || !ctx.onJumpToMessage) return null;
+  const count = replyIds.length;
+  const label = m(
+    msg`${plural(
+      { count },
+      {
+        one: part`${{ count }} reply`,
+        other: part`${{ count }} replies`,
+      },
+    )}`,
+  );
+  return (
+    <button
+      type="button"
+      onClick={() => ctx.onJumpToMessage?.(replyIds[0]!)}
+      data-user-message-replies={count}
+      className="me-1 inline-flex cursor-pointer items-center gap-1 rounded-full px-1.5 py-0.5 text-2xs font-medium text-primary/80 transition-colors hover:bg-primary/10 hover:text-primary focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70 focus-visible:outline-none"
+    >
+      <CornerDownRightIcon className="size-3" />
+      <span>{label}</span>
+    </button>
   );
 }
 

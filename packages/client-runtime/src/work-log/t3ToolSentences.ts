@@ -2026,6 +2026,23 @@ const T3_TOOL_SENTENCES: ReadonlyMap<string, T3ToolSentence> = new Map<string, T
     },
   ],
   [
+    "Reply\nReplying\nReplied\nto a message",
+    {
+      detail: ({ status }: { status: string }) =>
+        msg`${select(
+          { status },
+          {
+            inProgress: "Replying to a message",
+            completed: "Replied to a message",
+            failed: "Failed to reply to a message",
+            declined: "Declined to reply to a message",
+            stopped: "Stopped replying to a message",
+            other: "Replying to a message",
+          },
+        )}`,
+    },
+  ],
+  [
     "Write\nWriting\nWrote\nD7 feedback",
     {
       detail: ({ status }: { status: string }) =>

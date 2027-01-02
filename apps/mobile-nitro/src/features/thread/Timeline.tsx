@@ -1,5 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { toServerClock } from "@t3tools/client-runtime/clock";
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
+import { requestThreadMessageJump } from "@t3tools/client-runtime/thread-message-jump";
 import {
   buildWorkstreamShareUrl,
   DOCKYARD_ORIGIN,
@@ -194,6 +196,7 @@ export interface TimelineActions {
   readonly loadEarlier: () => void;
   readonly threadUserQuestions: ReadonlyArray<UserQuestionRecord>;
   readonly userInputItemsByRequestId: NitroUserInputItemsByRequestId;
+  readonly replyIdsByMessageId: ReadonlyMap<string, ReadonlyArray<string>>;
 }
 
 export const TimelineContext = createContext<TimelineActions | null>(null);
@@ -1089,10 +1092,49 @@ const UserMessage = memo(function UserMessage(props: {
           </Text>
           {copied.trim().length > 0 ? <CopyButton text={copied} /> : null}
         </View>
+        <UserMessageReplyBadge messageId={message.id} />
       </View>
     </View>
   );
 });
+
+function UserMessageReplyBadge(props: { readonly messageId: MessageId }) {
+  const theme = useTheme();
+  const m = useMessages();
+  const { threadRef, replyIdsByMessageId } = useActions();
+  const replyIds = replyIdsByMessageId.get(props.messageId);
+  if (!replyIds || replyIds.length === 0) return null;
+  const count = replyIds.length;
+  const label = m(
+    msg`${plural(
+      { count },
+      {
+        one: part`${{ count }} reply`,
+        other: part`${{ count }} replies`,
+      },
+    )}`,
+  );
+  return (
+    <Pressable
+      onPress={() =>
+        requestThreadMessageJump(scopedThreadKey(threadRef), MessageId.make(replyIds[0]!))
+      }
+      accessibilityTitle={label}
+      layout={{
+        flexDirection: "row",
+        alignItems: "center",
+        alignSelf: "flex-end",
+        gap: 4,
+        paddingTop: 2,
+      }}
+    >
+      <Icon name="arrow.turn.down.right" size={11} color={theme.primaryText} />
+      <Text fontSize={12} fontWeight="medium" color={theme.primaryText}>
+        {label}
+      </Text>
+    </Pressable>
+  );
+}
 
 const noStreamingText = Atom.make<string | null>(null);
 const noThread = Atom.make(null);
@@ -2362,6 +2404,8 @@ function TimelineEntryContent(props: { readonly row: TimelineRow }) {
       return <ActivityGroup row={props.row} entry={entry} />;
     case "sent-message":
       return <SentMessageEntry itemId={entry.itemId} text={entry.text} />;
+    case "message-reply":
+      return <MessageReplyEntry entry={entry} />;
     case "viewed-images":
       return <ViewedImagesEntry images={entry.images} />;
     case "html-render":
@@ -2412,6 +2456,129 @@ function SentMessageEntry(props: { readonly itemId: string; readonly text: strin
           ) : null}
         </View>
       ) : null}
+    </View>
+  );
+}
+
+function MessageReplyEntry(props: {
+  readonly entry: Extract<ThreadFeedEntry, { type: "message-reply" }>;
+}) {
+  const theme = useTheme();
+  const { threadRef, workspaceRoot, canQuote, canQuoteBase, onQuote, renderTemplate } =
+    useActions();
+  const m = useMessages();
+  const { replyTo, text, htmlRender } = props.entry.reply;
+  const hasText = typeof text === "string" && text.trim().length > 0;
+  const onCite = useCiteSelection(MessageId.make(props.entry.itemId));
+
+  return (
+    <View layout={{ paddingLeft: 16, paddingRight: 16, paddingTop: 4, paddingBottom: 8, gap: 6 }}>
+      {/* Brought-down original question quote */}
+      <View layout={{ flexDirection: "row", alignItems: "stretch", paddingLeft: 8, gap: 8 }}>
+        <View
+          layout={{ width: 2, marginTop: 12, marginBottom: -8 }}
+          style={{ background: theme.border, cornerRadius: 1 }}
+        />
+        <Pressable
+          onPress={() =>
+            requestThreadMessageJump(scopedThreadKey(threadRef), MessageId.make(replyTo.messageId))
+          }
+          accessibilityTitle={m(msg("Jump to original message"))}
+          layout={{
+            flexShrink: 1,
+            paddingLeft: 12,
+            paddingRight: 12,
+            paddingTop: 7,
+            paddingBottom: 7,
+            borderWidth: 1,
+            gap: 2,
+          }}
+          style={{
+            background: colorWithAlpha(theme.userBubble, 0.7),
+            borderColor: theme.borderSubtle,
+            cornerRadius: 16,
+          }}
+        >
+          {replyTo.author ? (
+            <Text fontSize={11} fontWeight="medium" color={theme.secondary} numberOfLines={1}>
+              {replyTo.author}
+            </Text>
+          ) : null}
+          <Text
+            fontSize={13}
+            color={replyTo.text ? colorWithAlpha(theme.userBubbleForeground, 0.8) : theme.secondary}
+            numberOfLines={3}
+          >
+            {replyTo.text || m(msg("Attachment"))}
+          </Text>
+        </Pressable>
+      </View>
+
+      {/* Connected reply card with full Markdown + HTML parity */}
+      <View layout={{ flexDirection: "row", alignItems: "flex-start", paddingLeft: 8, gap: 8 }}>
+        <View
+          layout={{ width: 2, height: 20, marginTop: -2 }}
+          style={{ background: theme.border, cornerRadius: 1 }}
+        />
+        <View
+          layout={{
+            flex: 1,
+            paddingLeft: 14,
+            paddingRight: 14,
+            paddingTop: 10,
+            paddingBottom: 10,
+            borderWidth: 1,
+            gap: 8,
+          }}
+          style={{
+            background: theme.cardAlt,
+            borderColor: theme.borderSubtle,
+            cornerRadius: 16,
+          }}
+        >
+          {hasText ? (
+            <MessageMarkdown
+              threadRef={threadRef}
+              workspaceRoot={workspaceRoot}
+              onCite={onCite}
+              text={text}
+              renderTemplate={renderTemplate}
+            />
+          ) : null}
+          {htmlRender ? (
+            <TimelineHtmlRender
+              canQuote={canQuote}
+              citeItemId={canQuoteBase ? props.entry.itemId : undefined}
+              key={htmlRender.attachmentId}
+              environmentId={threadRef.environmentId}
+              threadId={threadRef.threadId}
+              render={htmlRender}
+            />
+          ) : null}
+          {hasText ? (
+            <View layout={ASSISTANT_META_LAYOUT}>
+              <CopyButton text={text} size={30} />
+              {canQuote ? (
+                <Pressable
+                  onPress={() =>
+                    openQuoteAssistantMessageSheet({
+                      environmentId: threadRef.environmentId,
+                      threadId: threadRef.threadId,
+                      messageId: MessageId.make(props.entry.itemId),
+                      markdown: text,
+                      onCite: onQuote,
+                    })
+                  }
+                  accessibilityTitle={m(msg("Quote message"))}
+                  layout={COPY_LAYOUT_30}
+                >
+                  <Icon name="text.bubble" size={13} color={theme.iconSubtle} />
+                </Pressable>
+              ) : null}
+            </View>
+          ) : null}
+        </View>
+      </View>
     </View>
   );
 }

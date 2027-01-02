@@ -89,6 +89,7 @@ import {
   compactT3McpToolOutput,
   MAX_TOOL_OUTPUT_IMAGE_BASE64_LENGTH,
   MAX_TOOL_OUTPUT_IMAGES,
+  REPLY_TO_MESSAGE_TOOL_NAME,
 } from "@t3tools/shared/toolOutput";
 import { resolveT3McpToolId, type T3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
@@ -1870,7 +1871,10 @@ export const layerOrchestratorToolkit = servedToolkitRegistration(
 export const layerThreadToolkit = servedToolkitRegistration(ThreadToolkit, ThreadHandlers.layer);
 const layerWorkflowToolkit = servedToolkitRegistration(WorkflowToolkit, WorkflowHandlers.layer);
 
-export const layerMessageToolkit = servedToolkitRegistration(MessageToolkit, MessageHandlers.layer);
+export const layerMessageToolkit = servedToolkitRegistration(
+  MessageToolkit,
+  MessageHandlers.layer,
+).pipe(Layer.provide(HtmlRender.layer));
 
 const layerSidePanelToolkit = servedToolkitRegistration(
   SidePanelToolkit,
@@ -1882,6 +1886,8 @@ const layerTerminalToolkit = servedToolkitRegistration(
   TerminalHandlers.layer,
 ).pipe(Layer.provide(ThreadTerminals.layer));
 
+const LOCAL_D7_TOOLS: ReadonlySet<string> = new Set(["d7_select", REPLY_TO_MESSAGE_TOOL_NAME]);
+
 const cloudTools = Effect.fn("McpHttpServer.cloudTools")(function* (
   client: DockyardTaskClient.DockyardTaskClient["Service"],
 ) {
@@ -1889,15 +1895,15 @@ const cloudTools = Effect.fn("McpHttpServer.cloudTools")(function* (
     yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext),
   );
   if (!scope?.dockyardLinked) return [];
-  // Cloud supplies the workstream operation. Only the local selector owns the agent interface.
-  return (yield* client.listThreadTools).filter(({ name }) => name !== "d7_select");
+  // Cloud supplies the workstream operation. Local D7 tools stay owned by the local server.
+  return (yield* client.listThreadTools).filter(({ name }) => !LOCAL_D7_TOOLS.has(name));
 });
 
 const registerCloudTools = Effect.gen(function* () {
   const client = yield* DockyardTaskClient.DockyardTaskClient;
   const list = cloudTools(client);
   yield* McpServer.registerToolSource({
-    owns: (name) => name.startsWith("d7_") && name !== "d7_select",
+    owns: (name) => name.startsWith("d7_") && !LOCAL_D7_TOOLS.has(name),
     list: list.pipe(
       Effect.map((tools) =>
         tools.map(

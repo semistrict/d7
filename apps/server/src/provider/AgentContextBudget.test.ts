@@ -366,7 +366,7 @@ const codexAdditionalContext = () =>
 it.layer(layerAdvertisedTools)("AgentContextBudget", (it) => {
   // Claude Code loads these tools up front instead of behind ToolSearch, outside this budget.
   it.effect(
-    "only d7_select, request_secret, and send_to_user ask Claude Code to load them up front",
+    "only d7_select, request_secret, question tools, send_to_user, and d7_reply_to_message ask Claude Code to load them up front",
     () =>
       Effect.gen(function* () {
         const mcp = yield* McpServer.McpServer;
@@ -380,6 +380,7 @@ it.layer(layerAdvertisedTools)("AgentContextBudget", (it) => {
           ["record_question_assumption", { "anthropic/alwaysLoad": true }],
           ["keep_question_open", { "anthropic/alwaysLoad": true }],
           ["send_to_user", { "anthropic/alwaysLoad": true }],
+          ["d7_reply_to_message", { "anthropic/alwaysLoad": true }],
         ]);
       }),
   );

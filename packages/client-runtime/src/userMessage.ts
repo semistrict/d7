@@ -301,3 +301,22 @@ export function resolveUserMessageGrouping(
     continuesSteer: groupedWithPrevious && isSteer(message) && isSteer(previous),
   };
 }
+
+/**
+ * Indexes agent replies by the original user message id they replied to, preserving timeline order.
+ * Clients use this to show a subtle reply link on the original user bubble.
+ */
+export function indexMessageReplies(
+  replies: Iterable<{ readonly id: string; readonly replyToMessageId: string }>,
+): ReadonlyMap<string, ReadonlyArray<string>> {
+  const byMessageId = new Map<string, string[]>();
+  for (const reply of replies) {
+    const existing = byMessageId.get(reply.replyToMessageId);
+    if (existing) {
+      existing.push(reply.id);
+    } else {
+      byMessageId.set(reply.replyToMessageId, [reply.id]);
+    }
+  }
+  return byMessageId;
+}

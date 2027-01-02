@@ -3,6 +3,7 @@ import {
   CommandId,
   EnvironmentId,
   GitRefName,
+  GuestMessageId,
   MessageId,
   NodeId,
   ProjectId,
@@ -15,6 +16,7 @@ import { ChatImageAttachment } from "@t3tools/contracts/chatAttachment";
 import type {
   OrchestrationV2DomainEvent,
   OrchestrationV2ProjectedTurnItem,
+  OrchestrationV2ThreadProjection,
   OrchestrationV2ThreadShell,
 } from "@t3tools/contracts/orchestrationV2";
 import {
@@ -576,12 +578,427 @@ it.effect("captures send_to_user results for providers that drop MCP outputs", (
       McpHttpServer.layerMessageToolkit.pipe(
         Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
         Layer.provideMerge(McpProviderSessions.layer),
+        Layer.provide(ThreadViewers.layer),
+        Layer.provide(
+          Layer.succeed(PreviewBrowser.PreviewBrowser, {
+            executable: Effect.succeed("/bin/false"),
+            installed: Effect.succeedNone,
+          }),
+        ),
         Layer.provide(
           layerCoreSupport({ seedThreads: [McpToolAccessTestkit.liveThreadShell(threadId)] }),
         ),
       ),
     ),
   ),
+);
+
+it.effect(
+  "d7_reply_to_message targets the latest steered user message or an explicit id and supports HTML",
+  () => {
+    const originalId = MessageId.make("msg-initial");
+    const steeredId = MessageId.make("msg-steered");
+    const runId = RunId.make("run-1");
+    const now = DateTime.makeUnsafe(1_000);
+    const seedRecords: Pick<OrchestrationV2ThreadProjection, "messages" | "runs" | "turnItems"> = {
+      runs: [
+        makeRun(threadId, runId, now, {
+          ordinal: 1,
+          status: "running",
+          activeAttemptId: null,
+          userMessageId: originalId,
+          providerInstanceId: ProviderInstanceId.make("codex"),
+          modelSelection: {
+            instanceId: ProviderInstanceId.make("codex"),
+            model: "gpt-5.4",
+          },
+          startedAt: now,
+        }),
+      ],
+      messages: [
+        {
+          id: originalId,
+          threadId,
+          runId,
+          nodeId: null,
+          role: "user",
+          text: "Refactor the storage layer.",
+          attachments: [],
+          streaming: false,
+          createdBy: "user",
+          creationSource: "web",
+          createdAt: now,
+          updatedAt: now,
+        },
+        {
+          id: steeredId,
+          threadId,
+          runId,
+          nodeId: null,
+          role: "user",
+          text: "Wait, why did we pick SQLite?",
+          context: {
+            version: 1,
+            records: [],
+            guest: {
+              guestMessageId: GuestMessageId.make("guest-1"),
+              name: "Dana",
+              text: "Wait, why did we pick SQLite?",
+            },
+          },
+          attachments: [],
+          streaming: false,
+          createdBy: "user",
+          creationSource: "web",
+          createdAt: now,
+          updatedAt: now,
+        },
+      ],
+      turnItems: [
+        {
+          type: "user_message",
+          id: TurnItemId.make("item-initial"),
+          threadId,
+          runId,
+          nodeId: null,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 1,
+          status: "completed",
+          title: null,
+          messageId: originalId,
+          inputIntent: "turn_start",
+          text: "Refactor the storage layer.",
+          attachments: [],
+          createdBy: "user",
+          creationSource: "web",
+          startedAt: now,
+          completedAt: now,
+          updatedAt: now,
+        },
+        {
+          type: "user_message",
+          id: TurnItemId.make("item-steered"),
+          threadId,
+          runId,
+          nodeId: null,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 2,
+          status: "completed",
+          title: null,
+          messageId: steeredId,
+          inputIntent: "steer",
+          text: "Wait, why did we pick SQLite?",
+          attachments: [],
+          createdBy: "user",
+          creationSource: "web",
+          startedAt: now,
+          completedAt: now,
+          updatedAt: now,
+        },
+      ],
+    };
+
+    return Effect.gen(function* () {
+      const server = yield* McpServer.McpServer;
+      const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+
+      // Default target picks the latest steered human message in the active run.
+      const defaultArgs = { message: "SQLite keeps local state single-file and fast." };
+      const defaultRes = yield* server
+        .callTool({ name: "d7_reply_to_message", arguments: defaultArgs })
+        .pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+          Effect.provideService(McpSchema.McpServerClient, client),
+        );
+      expect(defaultRes.isError).not.toBe(true);
+      expect(
+        yield* mcpSessions.takeToolResult(threadId, "d7_reply_to_message", defaultArgs),
+      ).toEqual({
+        replyTo: {
+          messageId: steeredId,
+          text: "Wait, why did we pick SQLite?",
+          author: "Dana",
+        },
+        sentMessage: "SQLite keeps local state single-file and fast.",
+      });
+
+      // Explicit messageId + combined Markdown and HTML page.
+      const htmlArgs = {
+        messageId: originalId,
+        message: "Here is the architecture diagram.",
+        html: {
+          html: "<!doctype html><html><body><h1>Storage</h1></body></html>",
+          title: "Storage overview",
+          height: 240,
+        },
+      };
+      const htmlRes = yield* server
+        .callTool({ name: "d7_reply_to_message", arguments: htmlArgs })
+        .pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+          Effect.provideService(McpSchema.McpServerClient, client),
+        );
+      expect(htmlRes.isError).not.toBe(true);
+      const recovered = yield* mcpSessions.takeToolResult(
+        threadId,
+        "d7_reply_to_message",
+        htmlArgs,
+      );
+      expect(recovered).toMatchObject({
+        replyTo: {
+          messageId: originalId,
+          text: "Refactor the storage layer.",
+        },
+        sentMessage: "Here is the architecture diagram.",
+        htmlRender: {
+          title: "Storage overview",
+          height: 240,
+        },
+      });
+
+      // Rejects calls missing both message and html.
+      const emptyRes = yield* server
+        .callTool({ name: "d7_reply_to_message", arguments: {} })
+        .pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+          Effect.provideService(McpSchema.McpServerClient, client),
+        );
+      expect(emptyRes.isError).toBe(true);
+
+      // Rejects unknown messageId.
+      const missingRes = yield* server
+        .callTool({
+          name: "d7_reply_to_message",
+          arguments: { messageId: "msg-does-not-exist", message: "Hi" },
+        })
+        .pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+          Effect.provideService(McpSchema.McpServerClient, client),
+        );
+      expect(missingRes.isError).toBe(true);
+    }).pipe(
+      Effect.provide(
+        McpHttpServer.layerMessageToolkit.pipe(
+          Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+          Layer.provideMerge(McpProviderSessions.layer),
+          Layer.provide(ThreadViewers.layer),
+          Layer.provide(
+            Layer.succeed(PreviewBrowser.PreviewBrowser, {
+              executable: Effect.succeed("/bin/false"),
+              installed: Effect.succeedNone,
+            }),
+          ),
+          Layer.provide(
+            layerCoreSupport({
+              seedThreads: [McpToolAccessTestkit.liveThreadShell(threadId)],
+              wrapThreads: () => ({
+                getThreadRecords: () =>
+                  Effect.succeed({
+                    thread: McpToolAccessTestkit.liveThreadShell(threadId),
+                    ...seedRecords,
+                    attempts: [],
+                    nodes: [],
+                    providerThreads: [],
+                    providerTurns: [],
+                    plans: [],
+                    subagents: [],
+                    runtimeRequests: [],
+                    checkpoints: [],
+                    contextHandoffs: [],
+                    contextTransfers: [],
+                    queuedRuns: [],
+                    userQuestions: [],
+                    pullRequests: [],
+                    issues: [],
+                  } as never),
+              }),
+            }),
+          ),
+        ),
+      ),
+    );
+  },
+);
+
+it.effect(
+  "d7_reply_to_message does not fall back to an earlier turn's steer when the active run has no steer",
+  () => {
+    const run1Id = RunId.make("run-1");
+    const run2Id = RunId.make("run-2");
+    const turn1SteerId = MessageId.make("msg-turn1-steer");
+    const turn2PromptId = MessageId.make("msg-turn2-prompt");
+    const now = DateTime.makeUnsafe(2_000);
+
+    return Effect.gen(function* () {
+      const server = yield* McpServer.McpServer;
+      const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+      const args = { message: "Targeting the current turn's question." };
+      const res = yield* server
+        .callTool({ name: "d7_reply_to_message", arguments: args })
+        .pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+          Effect.provideService(McpSchema.McpServerClient, client),
+        );
+      expect(res.isError).not.toBe(true);
+      expect(yield* mcpSessions.takeToolResult(threadId, "d7_reply_to_message", args)).toEqual({
+        replyTo: {
+          messageId: turn2PromptId,
+          text: "Now check the auth middleware.",
+        },
+        sentMessage: "Targeting the current turn's question.",
+      });
+    }).pipe(
+      Effect.provide(
+        McpHttpServer.layerMessageToolkit.pipe(
+          Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+          Layer.provideMerge(McpProviderSessions.layer),
+          Layer.provide(ThreadViewers.layer),
+          Layer.provide(
+            Layer.succeed(PreviewBrowser.PreviewBrowser, {
+              executable: Effect.succeed("/bin/false"),
+              installed: Effect.succeedNone,
+            }),
+          ),
+          Layer.provide(
+            layerCoreSupport({
+              seedThreads: [McpToolAccessTestkit.liveThreadShell(threadId)],
+              wrapThreads: () => ({
+                getThreadRecords: () =>
+                  Effect.succeed({
+                    thread: McpToolAccessTestkit.liveThreadShell(threadId),
+                    runs: [
+                      makeRun(threadId, run1Id, now, {
+                        ordinal: 1,
+                        status: "completed",
+                        activeAttemptId: null,
+                        userMessageId: MessageId.make("msg-turn1-prompt"),
+                        providerInstanceId: ProviderInstanceId.make("codex"),
+                        modelSelection: {
+                          instanceId: ProviderInstanceId.make("codex"),
+                          model: "gpt-5.4",
+                        },
+                        startedAt: now,
+                        completedAt: now,
+                      }),
+                      makeRun(threadId, run2Id, now, {
+                        ordinal: 2,
+                        status: "running",
+                        activeAttemptId: null,
+                        userMessageId: turn2PromptId,
+                        providerInstanceId: ProviderInstanceId.make("codex"),
+                        modelSelection: {
+                          instanceId: ProviderInstanceId.make("codex"),
+                          model: "gpt-5.4",
+                        },
+                        startedAt: now,
+                      }),
+                    ],
+                    messages: [
+                      {
+                        id: turn1SteerId,
+                        threadId,
+                        runId: run1Id,
+                        nodeId: null,
+                        role: "user",
+                        text: "Old steer from turn 1",
+                        attachments: [],
+                        streaming: false,
+                        createdBy: "user",
+                        creationSource: "web",
+                        createdAt: now,
+                        updatedAt: now,
+                      },
+                      {
+                        id: turn2PromptId,
+                        threadId,
+                        runId: run2Id,
+                        nodeId: null,
+                        role: "user",
+                        text: "Now check the auth middleware.",
+                        attachments: [],
+                        streaming: false,
+                        createdBy: "user",
+                        creationSource: "web",
+                        createdAt: now,
+                        updatedAt: now,
+                      },
+                    ],
+                    turnItems: [
+                      {
+                        type: "user_message",
+                        id: TurnItemId.make("item-turn1-steer"),
+                        threadId,
+                        runId: run1Id,
+                        nodeId: null,
+                        providerThreadId: null,
+                        providerTurnId: null,
+                        nativeItemRef: null,
+                        parentItemId: null,
+                        ordinal: 2,
+                        status: "completed",
+                        title: null,
+                        messageId: turn1SteerId,
+                        inputIntent: "steer",
+                        text: "Old steer from turn 1",
+                        attachments: [],
+                        createdBy: "user",
+                        creationSource: "web",
+                        startedAt: now,
+                        completedAt: now,
+                        updatedAt: now,
+                      },
+                      {
+                        type: "user_message",
+                        id: TurnItemId.make("item-turn2-prompt"),
+                        threadId,
+                        runId: run2Id,
+                        nodeId: null,
+                        providerThreadId: null,
+                        providerTurnId: null,
+                        nativeItemRef: null,
+                        parentItemId: null,
+                        ordinal: 3,
+                        status: "completed",
+                        title: null,
+                        messageId: turn2PromptId,
+                        inputIntent: "turn_start",
+                        text: "Now check the auth middleware.",
+                        attachments: [],
+                        createdBy: "user",
+                        creationSource: "web",
+                        startedAt: now,
+                        completedAt: now,
+                        updatedAt: now,
+                      },
+                    ],
+                    attempts: [],
+                    nodes: [],
+                    providerThreads: [],
+                    providerTurns: [],
+                    plans: [],
+                    subagents: [],
+                    runtimeRequests: [],
+                    checkpoints: [],
+                    contextHandoffs: [],
+                    contextTransfers: [],
+                    queuedRuns: [],
+                    userQuestions: [],
+                    pullRequests: [],
+                    issues: [],
+                  } as never),
+              }),
+            }),
+          ),
+        ),
+      ),
+    );
+  },
 );
 
 it.effect("t3_queue lists, reads, edits, reorders, and cancels on_next_turn messages", () => {

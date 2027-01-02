@@ -194,6 +194,74 @@ function LinkedThreadEntry(props: {
   if (entry.type === "sent-message") {
     return <Markdown text={markdownWithCodexArtifactTemplateNames(entry.text, m)} />;
   }
+  if (entry.type === "message-reply") {
+    const { replyTo, text, htmlRender } = entry.reply;
+    return (
+      <View layout={{ gap: 6 }}>
+        <View
+          layout={{
+            alignSelf: "flex-start",
+            paddingLeft: 12,
+            paddingRight: 12,
+            paddingTop: 7,
+            paddingBottom: 7,
+            borderWidth: 1,
+          }}
+          style={{
+            background: theme.userBubble,
+            borderColor: theme.borderSubtle,
+            cornerRadius: 16,
+          }}
+        >
+          <Text fontSize={12} color={theme.userBubbleForeground} numberOfLines={3}>
+            {replyTo.text || m(msg("Attachment"))}
+          </Text>
+        </View>
+        {text || htmlRender ? (
+          <View
+            layout={{
+              paddingLeft: 12,
+              paddingRight: 12,
+              paddingTop: 10,
+              paddingBottom: 10,
+              borderWidth: 1,
+              gap: 8,
+            }}
+            style={{ background: theme.cardAlt, borderColor: theme.borderSubtle, cornerRadius: 16 }}
+          >
+            {text ? <Markdown text={markdownWithCodexArtifactTemplateNames(text, m)} /> : null}
+            {htmlRender ? (
+              <View
+                layout={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 8,
+                  paddingLeft: 10,
+                  paddingRight: 10,
+                  paddingTop: 8,
+                  paddingBottom: 8,
+                  borderWidth: 1,
+                }}
+                style={{
+                  background: theme.screen,
+                  borderColor: theme.borderSubtle,
+                  cornerRadius: 12,
+                }}
+              >
+                <Text fontSize={12} fontWeight="medium" color={theme.foreground} numberOfLines={1}>
+                  {htmlRender.title}
+                </Text>
+                <Text fontSize={11} fontWeight="medium" color={theme.secondary}>
+                  HTML
+                </Text>
+              </View>
+            ) : null}
+          </View>
+        ) : null}
+      </View>
+    );
+  }
   if (entry.type !== "message" || entry.message.text.trim() === "") return null;
   return entry.message.role === "user" ? (
     <View

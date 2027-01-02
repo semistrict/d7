@@ -1751,6 +1751,7 @@
   "32dfb3ede9a2a65f": "Edytuj karty nawigacji",
   "32f06393420cf71c": "Aby użyć go ponownie, trzeba go wpisać jeszcze raz.",
   "32f0cde520fa2f89": "Otwórz automatyzację",
+  "bc8ccbc339c3b31e": [["count", "plural", { "few": [["count"], " odpowiedzi"], "many": [["count"], " odpowiedzi"], "one": [["count"], " odpowiedź"], "other": [["count"], " odpowiedzi"] }]],
   "32f47785ff4bbcbc": "W przyszłą sobotę",
   "32f50e2de26da758": "Wersja",
   "32fc3d65c651252d": "Potwierdź działanie",
@@ -5548,6 +5549,7 @@
     ]
   ],
   "9993eae2878cea04": "Kompaktowanie kontekstu",
+  "e3a14c74f49ef183": "Przejdź do oryginalnej wiadomości",
   "3747e6e245d58110": "Zamknąć workstream {title}?",
   "1cb2779cb2ec2161": "Otwórz Dockyard 7 na komputerze lub w przeglądarce, aby zamknąć ten workstream i zakończyć jego wątki.",
   "99944d312e54b4b7": "Rozwiąż wszystkie dyskusje przed scaleniem.",
@@ -7531,6 +7533,9 @@
   "cecfa113874fcc15": "Dostępne · Relay online",
   "ced6b5dc74e91b82": "Relay zwrócił status innego środowiska.",
   "cee760b7b971a842": [["status", "select", { "completed": "Wysłano wiadomość", "declined": "Odmówiono wysłania wiadomości", "failed": "Nie udało się wysłać wiadomości", "inProgress": "Wysyłanie wiadomości", "other": "Wysyłanie wiadomości", "stopped": "Zatrzymano wysyłanie wiadomości" }]],
+  "4daf9605b6e17471": [
+    ["status", "select", { "completed": "Odpowiedziano na wiadomość", "declined": "Odrzucono odpowiedź na wiadomość", "failed": "Nie udało się odpowiedzieć na wiadomość", "inProgress": "Odpowiadanie na wiadomość", "other": "Odpowiadanie na wiadomość", "stopped": "Zatrzymano odpowiadanie na wiadomość" }]
+  ],
   "ceeec3aac269c31b": "Osiągalne z dowolnego miejsca",
   "cf0225a9a4404255": "Nie udało się wyświetlić paska bocznego",
   "cf022fee5e77cd2f": "Przestań udostępniać",
@@ -7793,6 +7798,8 @@
   "d600a23042aca16a": { "d": { "b": { "other": [{ "i": 2, "v": "v" }, " otwartych kart"], "singular": "Jedna karta otwarta" }, "t": "s" }, "i": 1, "t": "Select" },
   "d6064ab3de2ceb9b": "Zapomnieć tę próbę wysłania?",
   "d614e1263207ab30": [["count", "plural", { "few": ["Próbowano wysłać ", ["count"], " wiadomości"], "many": ["Próbowano wysłać ", ["count"], " wiadomości"], "one": ["Próbowano wysłać ", ["count"], " wiadomość"], "other": ["Próbowano wysłać ", ["count"], " wiadomości"] }]],
+  "b7701a09ddc8b942": [["count", "plural", { "few": ["Odpowiedziano na ", ["count"], " wiadomości"], "many": ["Odpowiedziano na ", ["count"], " wiadomości"], "one": ["Odpowiedziano na ", ["count"], " wiadomość"], "other": ["Odpowiedziano na ", ["count"], " wiadomości"] }]],
+  "88d4b3f839a304b8": [["count", "plural", { "few": ["Próbowano odpowiedzieć na ", ["count"], " wiadomości"], "many": ["Próbowano odpowiedzieć na ", ["count"], " wiadomości"], "one": ["Próbowano odpowiedzieć na ", ["count"], " wiadomość"], "other": ["Próbowano odpowiedzieć na ", ["count"], " wiadomości"] }]],
   "d625821545e3ae43": "Sesje natywne",
   "d640091c26cf252c": "Wideo",
   "d6494eca8dfe4e45": ["Identyfikator modelu może mieć maksymalnie ", ["max"], " znaków."],

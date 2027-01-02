@@ -90,7 +90,7 @@ import type { ThreadRunSummary } from "@t3tools/client-runtime/state/shell";
 import type { ThreadHistoryGapSeam } from "@t3tools/client-runtime/state/threads";
 import type { ToolCallVisibility } from "@t3tools/contracts/settings";
 import { resolveT3McpToolDefinition } from "@t3tools/shared/t3McpToolPresentation";
-import { compactDynamicToolOutput } from "@t3tools/shared/toolOutput";
+import { compactDynamicToolOutput, type MessageReply } from "@t3tools/shared/toolOutput";
 import { htmlRenderReferencesEqual, type HtmlRenderReference } from "@t3tools/shared/htmlRender";
 import { mcpAppReferencesEqual, type McpAppReference } from "@t3tools/shared/mcpApp";
 import { formatWholeSecondsDuration } from "@t3tools/shared/orchestrationTimingCopy";
@@ -117,7 +117,8 @@ export function timelineEntryRunId(entry: TimelineEntry): RunId | null {
     entry.kind === "home-widget" ||
     entry.kind === "workstream-close-suggestion" ||
     entry.kind === "mcp-app" ||
-    entry.kind === "sent-message"
+    entry.kind === "sent-message" ||
+    entry.kind === "message-reply"
   ) {
     return entry.runId;
   }
@@ -769,6 +770,12 @@ type MessagesTimelineRowContent =
       text: string;
     }
   | {
+      kind: "message-reply";
+      id: string;
+      createdAt: string;
+      reply: MessageReply;
+    }
+  | {
       kind: "home-widget";
       id: string;
       createdAt: string;
@@ -984,6 +991,7 @@ function deriveSupersededAttemptFolds(
       entry.kind === "workstream-close-suggestion" ||
       entry.kind === "mcp-app" ||
       entry.kind === "sent-message" ||
+      entry.kind === "message-reply" ||
       timelineEntryIsPersistentResourceCard(entry) ||
       liveSubagentEntryIds.has(entry.id) ||
       (entry.kind === "work" && entry.entry.itemType === "system_notice")
@@ -2086,7 +2094,12 @@ export function deriveMessagesTimelineRows(
   const timelineEntries = timelineRowEntries(input);
   const embeddedResultRunIds = new Set<RunId>();
   for (const entry of timelineEntries) {
-    if ((entry.kind === "html-render" || entry.kind === "mcp-app") && entry.runId !== null) {
+    if (
+      (entry.kind === "html-render" ||
+        entry.kind === "mcp-app" ||
+        (entry.kind === "message-reply" && entry.reply.htmlRender !== undefined)) &&
+      entry.runId !== null
+    ) {
       embeddedResultRunIds.add(entry.runId);
     }
   }
@@ -2884,6 +2897,17 @@ export function deriveMessagesTimelineRows(
       continue;
     }
 
+    if (timelineEntry.kind === "message-reply") {
+      nextRows.push({
+        kind: "message-reply",
+        id: timelineEntry.id,
+        historyEndOrdinal: timelineEntry.historyOrdinal,
+        createdAt: timelineEntry.createdAt,
+        reply: timelineEntry.reply,
+      });
+      continue;
+    }
+
     if (timelineEntry.kind === "mcp-app") {
       nextRows.push({
         kind: "mcp-app",
@@ -3636,6 +3660,22 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
     case "sent-message": {
       const bs = b as typeof a;
       return a.createdAt === bs.createdAt && a.text === bs.text;
+    }
+
+    case "message-reply": {
+      const br = b as typeof a;
+      return (
+        a.createdAt === br.createdAt &&
+        a.reply.replyTo.messageId === br.reply.replyTo.messageId &&
+        a.reply.replyTo.text === br.reply.replyTo.text &&
+        a.reply.replyTo.author === br.reply.replyTo.author &&
+        a.reply.text === br.reply.text &&
+        (a.reply.htmlRender === undefined && br.reply.htmlRender === undefined
+          ? true
+          : a.reply.htmlRender !== undefined &&
+            br.reply.htmlRender !== undefined &&
+            htmlRenderReferencesEqual(a.reply.htmlRender, br.reply.htmlRender))
+      );
     }
 
     case "home-widget": {

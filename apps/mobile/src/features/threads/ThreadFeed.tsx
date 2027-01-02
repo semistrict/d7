@@ -1,5 +1,6 @@
 import type { AppLinkContext } from "@t3tools/client-runtime/app-links";
 import { htmlRenderCitation } from "@t3tools/client-runtime/html-render-citation";
+import { requestThreadMessageJump } from "@t3tools/client-runtime/thread-message-jump";
 import { projectPanelPath } from "@t3tools/client-runtime/project-entry-path";
 import { useAtomValue } from "@effect/atom-react";
 import { managedRelaySessionAtom } from "@t3tools/client-runtime/relay";
@@ -10,7 +11,7 @@ import {
 import * as Option from "effect/Option";
 import * as Atom from "effect/reactivity/Atom";
 import { CollapsibleUserMessageBody } from "./CollapsibleUserMessageBody";
-import { msg, T, useGT, useLocale, useMessages, Var } from "gt-react-native";
+import { msg, part, plural, T, useGT, useLocale, useMessages, Var } from "gt-react-native";
 import {
   buildWorkstreamShareUrl,
   DOCKYARD_ORIGIN,
@@ -122,6 +123,7 @@ import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   IDLE_COMPACTING_LABELS,
   fileQuotePreview,
+  indexMessageReplies,
   resolveUserMessageDelivery,
   resolveUserMessageFileCards,
   resolveUserMessagePresentation,
@@ -2448,6 +2450,7 @@ function renderFeedEntry(
     readonly workflowOpening: WorkflowOpening | null;
     readonly userMessageGrouping: GroupedThreadFeedRow["userMessageGrouping"];
     readonly currentUserId: string | null;
+    readonly replyIdsByMessageId: ReadonlyMap<string, ReadonlyArray<string>>;
     readonly m: ReturnType<typeof useMessages>;
     readonly answeredQuestionContext: MobileAnsweredQuestionContextValue;
   },
@@ -2627,6 +2630,112 @@ function renderFeedEntry(
             />
           </View>
         ) : null}
+      </View>
+    );
+  }
+
+  if (entry.type === "message-reply") {
+    const { replyTo, text, htmlRender } = entry.reply;
+    const hasText = typeof text === "string" && text.trim().length > 0;
+    const cardContentWidth = Math.max(160, props.markdownContentWidth - 48);
+    return (
+      <View className="mb-1.5 px-1">
+        {/* Brought-down original question quote with top half of curved iMessage spine. */}
+        <View className="relative pl-6">
+          <View
+            pointerEvents="none"
+            className="absolute left-2 top-4 -bottom-2 w-4 rounded-tl-xl border-l-[1.5px] border-t-[1.5px] border-border"
+          />
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={m(msg("Jump to original message"))}
+            onPress={() =>
+              requestThreadMessageJump(
+                scopedThreadKey(props.environmentId, props.threadId),
+                MessageId.make(replyTo.messageId),
+              )
+            }
+            className="max-w-[88%] self-start rounded-2xl rounded-bl-md border border-border/70 bg-user-bubble/70 px-3 py-1.5 active:opacity-80"
+          >
+            {replyTo.author ? (
+              <Text
+                numberOfLines={1}
+                className="mb-0.5 text-[11px] font-medium text-foreground-secondary"
+              >
+                {replyTo.author}
+              </Text>
+            ) : null}
+            <Text
+              numberOfLines={3}
+              className={
+                replyTo.text
+                  ? "text-[13px] leading-[18px] text-user-bubble-foreground/80"
+                  : "text-[13px] italic leading-[18px] text-foreground-secondary"
+              }
+            >
+              {replyTo.text || m(msg("Attachment"))}
+            </Text>
+          </Pressable>
+        </View>
+
+        {/* Agent reply body connected by bottom half of curved iMessage spine. */}
+        <View className="relative mt-1.5 pl-5">
+          <View
+            pointerEvents="none"
+            className="absolute -top-2 left-2 h-6 w-3 rounded-bl-xl border-b-[1.5px] border-l-[1.5px] border-border"
+          />
+          <View className="rounded-2xl border border-border bg-card px-3 py-2.5">
+            {hasText ? (
+              <MarkdownImageAvailableWidthContext value={cardContentWidth}>
+                <AssistantMarkdownContent
+                  markdown={text}
+                  environmentId={props.environmentId}
+                  citationSource={{
+                    threadId: props.threadId,
+                    messageId: MessageId.make(entry.itemId),
+                  }}
+                  onCiteAssistantText={props.onCiteAssistantText}
+                  markdownStyles={markdownStyles.assistant}
+                  linkHandlers={props.markdownLinkHandlers}
+                  onUseArtifactTemplate={props.onUseArtifactTemplate}
+                  renderImage={props.renderMarkdownImage}
+                  skills={props.skills}
+                />
+              </MarkdownImageAvailableWidthContext>
+            ) : null}
+            {htmlRender ? (
+              <View className={hasText ? "mt-2.5" : undefined}>
+                <ThreadHtmlRender
+                  citeItemId={props.canCiteInThread ? entry.itemId : undefined}
+                  onCite={
+                    props.onCiteAssistantText &&
+                    ((selected) =>
+                      props.onCiteAssistantText?.(
+                        htmlRenderCitation(props, entry.itemId, selected),
+                      ) ?? false)
+                  }
+                  environmentId={props.environmentId}
+                  threadId={props.threadId}
+                  render={htmlRender}
+                  frameWidth={cardContentWidth}
+                  iconColor={iconSubtleColor}
+                />
+              </View>
+            ) : null}
+            {hasText ? (
+              <View className="mt-1 flex-row items-center gap-1">
+                <CopyTextButton
+                  accessibilityLabel={m(msg("Copy message"))}
+                  text={text}
+                  onBeforeCopy={props.onCancelPendingWorkRowCopy}
+                  tintColor={iconSubtleColor}
+                  buttonSize={props.replyActionSize.button}
+                  iconSize={props.replyActionSize.icon}
+                />
+              </View>
+            ) : null}
+          </View>
+        </View>
       </View>
     );
   }
@@ -3304,6 +3413,36 @@ function renderFeedEntry(
               ) : null}
             </View>
           ) : null}
+          {(() => {
+            const replyIds = props.replyIdsByMessageId.get(message.id);
+            if (!replyIds || replyIds.length === 0) return null;
+            const count = replyIds.length;
+            const label = m(
+              msg`${plural(
+                { count },
+                {
+                  one: part`${{ count }} reply`,
+                  other: part`${{ count }} replies`,
+                },
+              )}`,
+            );
+            return (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={label}
+                onPress={() =>
+                  requestThreadMessageJump(
+                    scopedThreadKey(props.environmentId, props.threadId),
+                    MessageId.make(replyIds[0]!),
+                  )
+                }
+                className="mt-0.5 flex-row items-center gap-1 self-end rounded-full px-2 py-0.5 active:opacity-70"
+              >
+                <SymbolView name="arrow.uturn.forward" size={11} tintColor={iconSubtleColor} />
+                <Text className="font-t3-medium text-xs text-primary">{label}</Text>
+              </Pressable>
+            );
+          })()}
         </Animated.View>
       );
     }
@@ -5457,7 +5596,18 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   // after the commit that hands it rows at the new geometry; clearing earlier
   // re-caches old sizes.
   const { textSizeKey } = workRowSizing;
-  const hasHtmlRenders = presentedFeed.some((entry) => entry.type === "html-render");
+  const hasHtmlRenders = presentedFeed.some(
+    (entry) =>
+      entry.type === "html-render" ||
+      (entry.type === "message-reply" && entry.reply.htmlRender !== undefined),
+  );
+  const replyIdsByMessageId = indexMessageReplies(
+    presentedFeed.flatMap((entry) =>
+      entry.type === "message-reply"
+        ? [{ id: entry.itemId, replyToMessageId: entry.reply.replyTo.messageId }]
+        : [],
+    ),
+  );
   const previousRowGeometry = useRef({ textSizeKey, contentWidth, gapRowsKey });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears LegendList size caches after the commit that brings new row geometry
   useLayoutEffect(() => {
@@ -5588,6 +5738,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             answeredQuestionContext,
             userMessageGrouping: info.item.userMessageGrouping,
             currentUserId,
+            replyIdsByMessageId,
             onWorkGroupResize: (key, height) => {
               if (gapSeamsByRow.has(key) || info.index === setupAnchorIndex) return;
               listRef.current?.setItemSize(key, { width: 0, height });

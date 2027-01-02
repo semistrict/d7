@@ -1,4 +1,5 @@
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
+import { isSlashCommand } from "@t3tools/shared/composerTrigger";
 import { Quiescence } from "@t3tools/shared/Quiescence";
 import {
   MessageId,
@@ -19,12 +20,15 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
+import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
+import { withSteeredMessageReplyNote } from "@t3tools/provider-core/server/orchestrationInstructions";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
 import * as EventSink from "./EventSink.ts";
 import { isLaunchCompletion, withMessageReferences } from "./NotificationMailbox.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
+import { isProviderCommand } from "./runOutput.ts";
 
 const INTERRUPT_CONFIRMATION_TIMEOUT = "2 seconds";
 
@@ -118,6 +122,7 @@ export const layer: Layer.Layer<
     const projections = yield* ProjectionStore.ProjectionStoreV2;
     const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
     const mcpAppModelContext = yield* McpAppModelContext.McpAppModelContext;
+    const mcpSessionsOption = yield* Effect.serviceOption(McpProviderSessions.McpProviderSessions);
 
     const load = Effect.fn("ProviderTurnControlService.load")(function* (input: {
       readonly threadId: ThreadId;
@@ -436,6 +441,27 @@ export const layer: Layer.Layer<
             mcpAppModelContext,
             input.threadId,
           );
+          const hasT3Mcp =
+            Option.isSome(mcpSessionsOption) &&
+            (yield* mcpSessionsOption.value.read(input.threadId)) !== undefined;
+          const baseSteerText = withMessageSenderNote(
+            message,
+            projectComposerContextForProvider({
+              text: message.text,
+              records: message.context?.records ?? [],
+            }),
+          );
+          const isHumanSteer =
+            hasT3Mcp &&
+            message.createdBy === "user" &&
+            message.scheduledTaskId === undefined &&
+            message.delegatedCompletion === undefined &&
+            message.notification === undefined &&
+            !isSlashCommand(message) &&
+            !isProviderCommand(message);
+          const steerText = isHumanSteer
+            ? withSteeredMessageReplyNote(message.id, baseSteerText)
+            : baseSteerText;
           yield* loaded.session.value
             .steerTurn({
               threadId: input.threadId,
@@ -449,13 +475,7 @@ export const layer: Layer.Layer<
               ...(isLaunchCompletion(storedMessage) ? { requeuedIfUnread: true } : {}),
               message: {
                 messageId: message.id,
-                text: withMessageSenderNote(
-                  message,
-                  projectComposerContextForProvider({
-                    text: message.text,
-                    records: message.context?.records ?? [],
-                  }),
-                ),
+                text: steerText,
                 attachments: message.attachments,
                 createdBy: message.createdBy,
                 creationSource: message.creationSource,

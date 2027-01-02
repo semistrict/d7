@@ -685,6 +685,7 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
     "ask_user_question",
     "record_question_assumption",
     "keep_question_open",
+    "d7_reply_to_message",
   ]);
   const ALIAS_PREFIX = "mcp__t3_code__";
   let deferOptionalTools = supportsExposure;

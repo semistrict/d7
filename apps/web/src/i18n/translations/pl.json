@@ -420,6 +420,8 @@
   "d3a26798256de86d": [["count", "plural", { "few": ["Próbowano wyrenderować ", ["count"], " strony HTML"], "many": ["Próbowano wyrenderować ", ["count"], " stron HTML"], "one": ["Próbowano wyrenderować ", ["count"], " stronę HTML"], "other": ["Próbowano wyrenderować ", ["count"], " stron HTML"] }]],
   "2fdb19ea67ff5c1b": [["count", "plural", { "few": ["Wysłano ", ["count"], " wiadomości"], "many": ["Wysłano ", ["count"], " wiadomości"], "one": ["Wysłano ", ["count"], " wiadomość"], "other": ["Wysłano ", ["count"], " wiadomości"] }]],
   "d614e1263207ab30": [["count", "plural", { "few": ["Próbowano wysłać ", ["count"], " wiadomości"], "many": ["Próbowano wysłać ", ["count"], " wiadomości"], "one": ["Próbowano wysłać ", ["count"], " wiadomość"], "other": ["Próbowano wysłać ", ["count"], " wiadomości"] }]],
+  "b7701a09ddc8b942": [["count", "plural", { "few": ["Odpowiedziano na ", ["count"], " wiadomości"], "many": ["Odpowiedziano na ", ["count"], " wiadomości"], "one": ["Odpowiedziano na ", ["count"], " wiadomość"], "other": ["Odpowiedziano na ", ["count"], " wiadomości"] }]],
+  "88d4b3f839a304b8": [["count", "plural", { "few": ["Próbowano odpowiedzieć na ", ["count"], " wiadomości"], "many": ["Próbowano odpowiedzieć na ", ["count"], " wiadomości"], "one": ["Próbowano odpowiedzieć na ", ["count"], " wiadomość"], "other": ["Próbowano odpowiedzieć na ", ["count"], " wiadomości"] }]],
   "8c1d2bab52241228": [["count", "plural", { "few": ["Wylistowano wątki ", ["count"], " razy"], "many": ["Wylistowano wątki ", ["count"], " razy"], "one": ["Wylistowano wątki ", ["count"], " raz"], "other": ["Wylistowano wątki ", ["count"], " razy"] }]],
   "5939640a1b139c05": [["count", "plural", { "few": ["Próbowano wylistować wątki ", ["count"], " razy"], "many": ["Próbowano wylistować wątki ", ["count"], " razy"], "one": ["Próbowano wylistować wątki ", ["count"], " raz"], "other": ["Próbowano wylistować wątki ", ["count"], " razy"] }]],
   "231ec63090e5651e": [["count", "plural", { "few": ["Sprawdzono status zadania ", ["count"], " razy"], "many": ["Sprawdzono status zadania ", ["count"], " razy"], "one": ["Sprawdzono status zadania ", ["count"], " raz"], "other": ["Sprawdzono status zadania ", ["count"], " razy"] }]],
@@ -2511,6 +2513,9 @@
     ["status", "select", { "completed": "Wyrenderowano stronę HTML", "declined": "Odrzucono renderowanie strony HTML", "failed": "Nie udało się wyrenderować strony HTML", "inProgress": "Renderowanie strony HTML", "other": "Renderowanie strony HTML", "stopped": "Zatrzymano renderowanie strony HTML" }]
   ],
   "cee760b7b971a842": [["status", "select", { "completed": "Wysłano wiadomość", "declined": "Odrzucono wysyłanie wiadomości", "failed": "Nie udało się wysłać wiadomości", "inProgress": "Wysyłanie wiadomości", "other": "Wysyłanie wiadomości", "stopped": "Zatrzymano wysyłanie wiadomości" }]],
+  "4daf9605b6e17471": [
+    ["status", "select", { "completed": "Odpowiedziano na wiadomość", "declined": "Odrzucono odpowiedź na wiadomość", "failed": "Nie udało się odpowiedzieć na wiadomość", "inProgress": "Odpowiadanie na wiadomość", "other": "Odpowiadanie na wiadomość", "stopped": "Zatrzymano odpowiadanie na wiadomość" }]
+  ],
   "946012c2d263ccd3": "Myślenie",
   "e9425ec49c42b470": "Myśl",
   "547f96861c267f10": "Odczytano plik",
@@ -5630,6 +5635,7 @@
   "2df76011417604dd": "Ten wątek będzie kontynuowany w pustym folderze. Historia rozmowy zostanie tutaj.",
   "7ac4455553fe632a": "Kontynuuj",
   "2eb5dc55455e0d27": "(pusta odpowiedź)",
+  "e3a14c74f49ef183": "Przejdź do oryginalnej wiadomości",
   "afe99176d9110617": "Forkuj z tej odpowiedzi",
   "11fc20f20336b19a": "Odpowiedz na tę odpowiedź",
   "72f8e14b1246d224": "Odpowiedz na tę odpowiedź",
@@ -14412,6 +14418,7 @@
   "83bc9796fad60772": "Nie udało się ponownie otworzyć pytania",
   "844cea36721e694a": "Edit goal",
   "8485714b9b1adfcc": "Widżety ekranu głównego nie są obsługiwane na tej platformie. Następna wersja aplikacji D7 na telefon pozwoli dodać ten widżet.",
+  "d9a6b77650ea81c2": "Załącznik",
   "84e3afe64fd53ccc": ["Following ", { "i": 1, "v": "v" }],
   "85669cdace79fec7": "Show Orb",
   "856889d9b5d83593": "In a thread",

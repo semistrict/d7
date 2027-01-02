@@ -1,5 +1,8 @@
 import type { ProviderMentionSkill } from "@t3tools/client-runtime/providerSkills";
-import { resolveUserMessagePresentation } from "@t3tools/client-runtime/user-message";
+import {
+  indexMessageReplies,
+  resolveUserMessagePresentation,
+} from "@t3tools/client-runtime/user-message";
 import { readAloudController } from "../../speech/readAloud";
 import { setReadAloudRevealer } from "../../speech/readAloudHighlight";
 import { readAloudSourceAt } from "../../speech/readAloudHighlight";
@@ -170,6 +173,7 @@ import {
   ProposedPlanTimelineRow,
   HtmlRenderTimelineRow,
   SentMessageTimelineRow,
+  MessageReplyTimelineRow,
   HomeWidgetTimelineRow,
   McpAppTimelineRow,
 } from "./TimelineAssistantRows";
@@ -755,6 +759,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
               entry.message.id === citationRequest.citation.messageId) ||
             ((entry.kind === "html-render" ||
               entry.kind === "sent-message" ||
+              entry.kind === "message-reply" ||
               entry.kind === "proposed-plan") &&
               entry.id === citationRequest.citation.messageId),
         )
@@ -871,7 +876,9 @@ const ConversationTimeline = memo(function ConversationTimeline({
     () =>
       setReadAloudRevealer((id) => {
         const index = rows.findIndex(
-          (row) => row.kind === "message" && `${routeThreadKey}:${row.message.id}` === id,
+          (row) =>
+            (row.kind === "message" && `${routeThreadKey}:${row.message.id}` === id) ||
+            (row.kind === "message-reply" && `${routeThreadKey}:${row.id}` === id),
         );
         if (index === -1) return false;
         void listRef.current?.scrollToIndex({
@@ -886,8 +893,13 @@ const ConversationTimeline = memo(function ConversationTimeline({
   // Read aloud reads only finished replies, as the reply's own button does.
   const readableText = (messageId: string) => {
     const row = rows.find(
-      (candidate) => candidate.kind === "message" && candidate.message.id === messageId,
+      (candidate) =>
+        (candidate.kind === "message" && candidate.message.id === messageId) ||
+        (candidate.kind === "message-reply" && candidate.id === messageId),
     );
+    if (row?.kind === "message-reply") {
+      return row.reply.text?.trim() ? row.reply.text : null;
+    }
     return row?.kind === "message" &&
       row.message.role === "assistant" &&
       !row.message.streaming &&
@@ -1599,6 +1611,47 @@ const ConversationTimeline = memo(function ConversationTimeline({
     }
   }
   const isMultiParticipantThread = hasMultipleHumanParticipants(timelineEntries);
+  const replyIdsByMessageId = indexMessageReplies(
+    timelineEntries.flatMap((entry) =>
+      entry.kind === "message-reply"
+        ? [{ id: entry.id, replyToMessageId: entry.reply.replyTo.messageId }]
+        : [],
+    ),
+  );
+  const [highlightedJumpRowId, setHighlightedJumpRowId] = useState<string | null>(null);
+  const jumpHighlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Clears the transient jump-highlight timeout on unmount.
+  useEffect(
+    () => () => {
+      if (jumpHighlightTimerRef.current !== null) {
+        clearTimeout(jumpHighlightTimerRef.current);
+      }
+    },
+    [],
+  );
+  const onJumpToMessage = (targetId: string) => {
+    const index = rows.findIndex(
+      (candidate) =>
+        (candidate.kind === "message" && candidate.message.id === targetId) ||
+        candidate.id === targetId,
+    );
+    if (index === -1) return;
+    const targetRow = rows[index]!;
+    navigateTimeline();
+    void listRef.current?.scrollToIndex({
+      index,
+      animated: !window.matchMedia("(prefers-reduced-motion: reduce)").matches,
+      viewOffset: TIMELINE_MINIMAP_TARGET_OFFSET,
+    });
+    if (jumpHighlightTimerRef.current !== null) {
+      clearTimeout(jumpHighlightTimerRef.current);
+    }
+    setHighlightedJumpRowId(targetRow.id);
+    jumpHighlightTimerRef.current = setTimeout(() => {
+      jumpHighlightTimerRef.current = null;
+      setHighlightedJumpRowId((current) => (current === targetRow.id ? null : current));
+    }, 1800);
+  };
   const sharedState: TimelineRowSharedState = {
     pendingApprovals: pendingApprovalsByRequestId,
     respondingRequestIds,
@@ -1608,6 +1661,9 @@ const ConversationTimeline = memo(function ConversationTimeline({
     onAskAssistantTextInSideChat,
     citationRequest: readyCitationRequest,
     onReplyToResponse,
+    onJumpToMessage,
+    replyIdsByMessageId,
+    highlightedJumpRowId,
     listRef,
     timestampFormat,
     routeThreadKey,
@@ -1930,7 +1986,12 @@ const ConversationTimeline = memo(function ConversationTimeline({
       >
         <div
           // An HTML preview can run wider than this lane, which stays the chat column's width.
-          className={cn("chat-content-lane", item.kind !== "html-render" && "overflow-x-clip")}
+          className={cn(
+            "chat-content-lane",
+            item.kind !== "html-render" &&
+              !(item.kind === "message-reply" && item.reply.htmlRender !== undefined) &&
+              "overflow-x-clip",
+          )}
           data-timeline-root="true"
         >
           <AudioPreviewUnmountContext value={onAudioUnmount}>
@@ -2296,6 +2357,7 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
                   row.kind === "attempt-fold" ||
                   row.kind === "html-render" ||
                   row.kind === "sent-message" ||
+                  row.kind === "message-reply" ||
                   row.kind === "home-widget" ||
                   row.kind === "workstream-close-suggestion" ||
                   row.kind === "mcp-app" ||
@@ -2349,6 +2411,7 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
       {row.kind === "proposed-plan" ? <ProposedPlanTimelineRow row={row} /> : null}
       {row.kind === "html-render" ? <HtmlRenderTimelineRow row={row} /> : null}
       {row.kind === "sent-message" ? <SentMessageTimelineRow row={row} /> : null}
+      {row.kind === "message-reply" ? <MessageReplyTimelineRow row={row} /> : null}
       {row.kind === "home-widget" ? <HomeWidgetTimelineRow /> : null}
       {row.kind === "workstream-close-suggestion" ? (
         <WorkstreamCloseSuggestionCard suggestion={row.suggestion} />
