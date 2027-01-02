@@ -2,7 +2,9 @@ import { formatWorkstreamMarkdownLink } from "@t3tools/client-runtime/dockyard-r
 import { WorkstreamLink } from "../../entityLinks/EntityLink";
 import { T, useGT, Var } from "gt-react";
 import { BotIcon, CalendarClockIcon, CheckIcon, PlayIcon, XIcon } from "lucide-react";
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { use, useEffect, useEffectEvent, useRef, useState } from "react";
+import { observeResize } from "~/lib/observeResize";
+import { BackgroundThreadContext, HiddenThreadContext } from "../../chat/backgroundThread";
 import { useDockyardContext } from "../DockyardOrgSwitcher";
 import { Badge } from "../../ui/badge";
 import { Button } from "../../ui/button";
@@ -29,11 +31,16 @@ import {
   type CardRectSnapshot,
   type PointerPoint,
   type SuggestedTaskHoldController,
+  computeAutoFileConflictDelayMs,
   computeSuggestedTaskRemainingMs,
   createSuggestedTaskHoldController,
+  didRectMove,
+  findPopupPortalElement,
   isLayoutShiftMouseLeave,
+  isPointInsideRect,
   isSuggestedTaskServerPaused,
   shouldApplyPendingTaskHoldUpdate,
+  shouldReleaseLayoutShiftHoldOnKey,
 } from "./suggestedTaskCountdown.logic";
 import { useBeginWorkstreamTask } from "./taskExecution";
 import { TaskProjectPill, TaskTagPill } from "./TaskMetadataBadges";
@@ -46,6 +53,33 @@ const AUTO_FILE_WINDOW_MS = 6_000;
 const COUNTDOWN_TICK_MS = 100;
 const HOLD_RETRY_DELAY_MS = 400;
 const AUTO_FILE_CONFLICT_BACKOFF_MS = 1_000;
+const RECENT_LAYOUT_SHIFT_WINDOW_MS = 400;
+
+let lastWindowPointer: PointerPoint | null = null;
+let pointerTrackerSubscribers = 0;
+
+function handleTrackedPointerMove(event: PointerEvent): void {
+  lastWindowPointer = { x: event.clientX, y: event.clientY };
+}
+
+function subscribeWindowPointerTracker(): () => void {
+  if (typeof window === "undefined") return () => {};
+  pointerTrackerSubscribers += 1;
+  if (pointerTrackerSubscribers === 1) {
+    window.addEventListener("pointermove", handleTrackedPointerMove, {
+      passive: true,
+      capture: true,
+    });
+  }
+  return () => {
+    pointerTrackerSubscribers = Math.max(0, pointerTrackerSubscribers - 1);
+    if (pointerTrackerSubscribers === 0) {
+      window.removeEventListener("pointermove", handleTrackedPointerMove, {
+        capture: true,
+      });
+    }
+  };
+}
 
 function computeTomorrowNineAmMs(): number {
   const date = new Date();
@@ -88,9 +122,13 @@ function SuggestedTaskCard({
 }) {
   const gt = useGT();
   const [hovered, setHovered] = useState(false);
+  const [portalHovered, setPortalHovered] = useState(false);
   const [focused, setFocused] = useState(false);
   const [scheduleOpen, setScheduleOpen] = useState(false);
   const [layoutShiftHeld, setLayoutShiftHeld] = useState(false);
+  const [holdPending, setHoldPending] = useState(false);
+  const [conflictPausedAt, setConflictPausedAt] = useState<number | null | undefined>(undefined);
+  const [conflictRetryAt, setConflictRetryAt] = useState(0);
   const [customScheduleInput, setCustomScheduleInput] = useState(() =>
     formatDatetimeLocalValue(Date.now() + 2 * 60 * 60 * 1000),
   );
@@ -102,21 +140,77 @@ function SuggestedTaskCard({
   const cardRef = useRef<HTMLDivElement | null>(null);
   const lastPointerRef = useRef<PointerPoint | null>(null);
   const lastRectRef = useRef<CardRectSnapshot | null>(null);
+  const lastRectShiftAtRef = useRef<number>(0);
+  const portalCleanupRef = useRef<(() => void) | null>(null);
   const deadlineRef = useRef<number | null>(null);
-  const autoFileRetryAtRef = useRef<number>(0);
   const holdControllerRef = useRef<SuggestedTaskHoldController | null>(null);
-  const autoFileFiredRef = useRef<boolean>(false);
+  const finalizedRef = useRef<boolean>(false);
+  const autoFileInFlightRef = useRef<boolean>(false);
 
-  const serverPaused = isSuggestedTaskServerPaused(task.item.autoFileAt);
-  const isLocallyHeld =
-    hovered || focused || scheduleOpen || layoutShiftHeld || busyAction !== null || isBeginning;
-  const isPaused = isLocallyHeld || serverPaused;
+  const serverPaused =
+    isSuggestedTaskServerPaused(task.item.autoFileAt) ||
+    (conflictPausedAt !== undefined && conflictPausedAt === task.item.autoFileAt);
+  const isUserHeld =
+    hovered || portalHovered || focused || scheduleOpen || layoutShiftHeld || isBeginning;
+  const isPaused = isUserHeld || serverPaused || holdPending || busyAction !== null;
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- detects a card that mounted underneath an already-stationary cursor without waiting for a pointer move
+  useEffect(() => {
+    const element = cardRef.current;
+    if (!element) return;
+    const rect = readRectSnapshot(element);
+    const alreadyHovered = element.matches(":hover") || isPointInsideRect(lastWindowPointer, rect);
+    if (!alreadyHovered) return;
+    if (lastWindowPointer) {
+      lastPointerRef.current = lastWindowPointer;
+    }
+    lastRectRef.current = rect;
+    setHovered(true);
+    deadlineRef.current = Date.now() + AUTO_FILE_WINDOW_MS;
+    setRemainingMs(AUTO_FILE_WINDOW_MS);
+  }, []);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- cleans up any attached popup-portal hover listener on unmount
+  useEffect(
+    () => () => {
+      portalCleanupRef.current?.();
+      portalCleanupRef.current = null;
+    },
+    [],
+  );
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- observes composer/card geometry shifts while hovered so smooth or multi-frame shifts are recognized on mouseleave
+  useEffect(() => {
+    if (!hovered) return;
+    const element = cardRef.current;
+    if (!element) return;
+    const initialRect = readRectSnapshot(element);
+    if (initialRect && !lastRectRef.current) {
+      lastRectRef.current = initialRect;
+    }
+    const stack = element.closest<HTMLElement>('[data-chat-composer-stack="true"]');
+    const overlay = element.closest<HTMLElement>('[data-chat-composer-overlay="true"]');
+    const observed: Element[] = [element];
+    if (stack) observed.push(stack);
+    if (overlay && overlay !== stack) observed.push(overlay);
+
+    const recordShift = () => {
+      const nextRect = readRectSnapshot(cardRef.current);
+      if (!nextRect) return;
+      if (didRectMove(lastRectRef.current, nextRect)) {
+        lastRectShiftAtRef.current = Date.now();
+      }
+    };
+
+    return observeResize(observed, recordShift);
+  }, [hovered]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- owns the serialized server-hold lifecycle and releases any active or in-flight hold on unmount
   useEffect(() => {
     const controller = createSuggestedTaskHoldController<OrgPickupableTask>({
       retryDelayMs: HOLD_RETRY_DELAY_MS,
-      isFinalized: () => autoFileFiredRef.current,
+      isFinalized: () => finalizedRef.current,
+      onPendingChange: setHoldPending,
       sendHold: async (paused) => {
         const result = await holdPendingTaskSuggestion(
           task.workstreamId,
@@ -140,34 +234,57 @@ function SuggestedTaskCard({
     };
   }, [task.workstreamId, task.item.id]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- syncs local pause/resume state into the serialized hold controller
-  useEffect(() => {
-    if (autoFileFiredRef.current) return;
+  const syncHoldState = useEffectEvent(() => {
+    if (finalizedRef.current) return;
     holdControllerRef.current?.sync({
-      isLocallyHeld,
+      isLocallyHeld: isUserHeld,
       serverAutoFileAt: task.item.autoFileAt,
     });
-  }, [isLocallyHeld, task.item.autoFileAt]);
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- syncs local user-hold state into the serialized hold controller (independent of background auto-file attempts)
+  useEffect(() => {
+    if (finalizedRef.current || busyAction !== null) return;
+    holdControllerRef.current?.sync({
+      isLocallyHeld: isUserHeld,
+      serverAutoFileAt: task.item.autoFileAt,
+    });
+  }, [isUserHeld, task.item.autoFileAt, busyAction]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears focused state when focus leaves a popup portal opened from inside the card
+  useEffect(() => {
+    if (!focused) return;
+    const syncFocusAfterShift = () => {
+      const active = document.activeElement;
+      if (active && (cardRef.current?.contains(active) || findPopupPortalElement(active))) {
+        return;
+      }
+      setFocused(false);
+    };
+    const handleFocusOut = () => {
+      queueMicrotask(syncFocusAfterShift);
+    };
+    window.addEventListener("focusin", syncFocusAfterShift, true);
+    window.addEventListener("focusout", handleFocusOut, true);
+    return () => {
+      window.removeEventListener("focusin", syncFocusAfterShift, true);
+      window.removeEventListener("focusout", handleFocusOut, true);
+    };
+  }, [focused]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- releases a layout-shift hold once the user interacts outside the card
   useEffect(() => {
     if (!layoutShiftHeld) return;
     const releaseIfOutside = (target: EventTarget | null) => {
       if (target instanceof Node && cardRef.current?.contains(target)) return;
+      if (findPopupPortalElement(target)) return;
       setLayoutShiftHeld(false);
     };
     const handlePointerDown = (event: PointerEvent) => {
       releaseIfOutside(event.target);
     };
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (
-        event.key === "Shift" ||
-        event.key === "Control" ||
-        event.key === "Alt" ||
-        event.key === "Meta"
-      ) {
-        return;
-      }
+      if (!shouldReleaseLayoutShiftHoldOnKey(event)) return;
       releaseIfOutside(event.target);
     };
     window.addEventListener("pointerdown", handlePointerDown, true);
@@ -179,18 +296,35 @@ function SuggestedTaskCard({
   }, [layoutShiftHeld]);
 
   const triggerAutoFile = useEffectEvent(async () => {
-    if (autoFileFiredRef.current || isPaused || busyAction !== null || isBeginning) return;
-    autoFileFiredRef.current = true;
-    setBusyAction("file");
+    if (
+      finalizedRef.current ||
+      autoFileInFlightRef.current ||
+      isPaused ||
+      busyAction !== null ||
+      isBeginning
+    ) {
+      return;
+    }
+    autoFileInFlightRef.current = true;
+    const attemptedAutoFileAt = task.item.autoFileAt;
     const result = await filePendingTaskSuggestion(task.workstreamId, task.item.id, {
       autoFile: true,
     });
-    setBusyAction(null);
+    autoFileInFlightRef.current = false;
     if (!result.ok) {
-      autoFileFiredRef.current = false;
       if (result.status === 409) {
-        // Another pane paused/reset the countdown or the server deadline has not elapsed yet.
-        autoFileRetryAtRef.current = Date.now() + AUTO_FILE_CONFLICT_BACKOFF_MS;
+        const delayMs = computeAutoFileConflictDelayMs({
+          autoFileAt: result.autoFileAt,
+          serverNow: result.serverNow,
+          fallbackMs: AUTO_FILE_CONFLICT_BACKOFF_MS,
+          maxDelayMs: AUTO_FILE_WINDOW_MS,
+        });
+        if (delayMs === null) {
+          // Server reports auto-file is currently paused (e.g. held by another pane or our own hold).
+          setConflictPausedAt(attemptedAutoFileAt);
+          return;
+        }
+        setConflictRetryAt(Date.now() + delayMs);
         return;
       }
       toastManager.add({
@@ -207,6 +341,7 @@ function SuggestedTaskCard({
       });
       return;
     }
+    finalizedRef.current = true;
     applyTaskUpdated(result.data.task);
     applyWorkstreamItemUpserted(task.workstreamId, result.data.item, result.data.workstream);
     holdControllerRef.current?.markFinalized();
@@ -228,7 +363,7 @@ function SuggestedTaskCard({
       now,
       AUTO_FILE_WINDOW_MS,
     );
-    const backoffRemaining = Math.max(0, autoFileRetryAtRef.current - now);
+    const backoffRemaining = Math.max(0, conflictRetryAt - now);
     const initialRemaining = Math.max(computedRemaining, backoffRemaining);
     deadlineRef.current = now + initialRemaining;
     const timer = setInterval(() => {
@@ -243,11 +378,47 @@ function SuggestedTaskCard({
     return () => {
       clearInterval(timer);
     };
-  }, [isPaused, task.item.autoFileAt]);
+  }, [isPaused, task.item.autoFileAt, conflictRetryAt]);
+
+  const attachPortalHoverHold = (portalElement: HTMLElement) => {
+    portalCleanupRef.current?.();
+    const handlePortalLeave = (portalEvent: MouseEvent) => {
+      portalElement.removeEventListener("mouseleave", handlePortalLeave);
+      portalCleanupRef.current = null;
+      const nextTarget = portalEvent.relatedTarget;
+      if (nextTarget instanceof Node && cardRef.current?.contains(nextTarget)) {
+        setPortalHovered(false);
+        return;
+      }
+      const nextPortal = findPopupPortalElement(nextTarget);
+      if (nextPortal) {
+        attachPortalHoverHold(nextPortal);
+        return;
+      }
+      setPortalHovered(false);
+      deadlineRef.current = Date.now() + AUTO_FILE_WINDOW_MS;
+      setRemainingMs(AUTO_FILE_WINDOW_MS);
+    };
+    portalElement.addEventListener("mouseleave", handlePortalLeave);
+    portalCleanupRef.current = () => {
+      portalElement.removeEventListener("mouseleave", handlePortalLeave);
+    };
+  };
 
   const handleMouseEnterOrMove = (event: React.MouseEvent<HTMLDivElement>) => {
-    lastPointerRef.current = { x: event.clientX, y: event.clientY };
-    lastRectRef.current = readRectSnapshot(cardRef.current);
+    const point = { x: event.clientX, y: event.clientY };
+    lastWindowPointer = point;
+    lastPointerRef.current = point;
+    const rect = readRectSnapshot(cardRef.current);
+    if (didRectMove(lastRectRef.current, rect)) {
+      lastRectShiftAtRef.current = Date.now();
+    }
+    lastRectRef.current = rect;
+    portalCleanupRef.current?.();
+    portalCleanupRef.current = null;
+    if (portalHovered) {
+      setPortalHovered(false);
+    }
     if (!hovered) {
       setHovered(true);
     }
@@ -259,6 +430,14 @@ function SuggestedTaskCard({
   };
 
   const handleMouseLeave = (event: React.MouseEvent<HTMLDivElement>) => {
+    const portalTarget = findPopupPortalElement(event.relatedTarget);
+    if (portalTarget) {
+      setHovered(false);
+      setPortalHovered(true);
+      attachPortalHoverHold(portalTarget);
+      return;
+    }
+
     const currentRect = readRectSnapshot(cardRef.current);
     const shiftedOutFromUnderPointer =
       isLayoutShiftMouseLeave({
@@ -266,6 +445,7 @@ function SuggestedTaskCard({
         lastPointer: lastPointerRef.current,
         lastRect: lastRectRef.current,
         currentRect,
+        recentLayoutShift: Date.now() - lastRectShiftAtRef.current <= RECENT_LAYOUT_SHIFT_WINDOW_MS,
       }) || hasSelectionInsideElement(cardRef.current);
     setHovered(false);
     if (shiftedOutFromUnderPointer) {
@@ -289,6 +469,9 @@ function SuggestedTaskCard({
     if (nextTarget && event.currentTarget.contains(nextTarget)) {
       return;
     }
+    if (findPopupPortalElement(nextTarget)) {
+      return;
+    }
     setFocused(false);
   };
 
@@ -302,12 +485,12 @@ function SuggestedTaskCard({
 
   const handleFileNow = async () => {
     if (busyAction !== null || isBeginningAny) return;
-    autoFileFiredRef.current = true;
+    finalizedRef.current = true;
     setBusyAction("file");
     const result = await filePendingTaskSuggestion(task.workstreamId, task.item.id);
-    setBusyAction(null);
     if (!result.ok) {
-      autoFileFiredRef.current = false;
+      finalizedRef.current = false;
+      setBusyAction(null);
       toastManager.add({
         type: "error",
         title: gt`Could not file task`,
@@ -322,6 +505,7 @@ function SuggestedTaskCard({
       });
       return;
     }
+    setBusyAction(null);
     applyTaskUpdated(result.data.task);
     applyWorkstreamItemUpserted(task.workstreamId, result.data.item, result.data.workstream);
     holdControllerRef.current?.markFinalized();
@@ -333,7 +517,7 @@ function SuggestedTaskCard({
 
   const handleScheduleAt = async (scheduledAtMs: number) => {
     if (busyAction !== null || isBeginningAny || !Number.isFinite(scheduledAtMs)) return;
-    autoFileFiredRef.current = true;
+    finalizedRef.current = true;
     setBusyAction("schedule");
     const result = await filePendingTaskSuggestion(task.workstreamId, task.item.id, {
       schedule: {
@@ -342,9 +526,9 @@ function SuggestedTaskCard({
         gateMode: "warn_on_failing_checks",
       },
     });
-    setBusyAction(null);
     if (!result.ok) {
-      autoFileFiredRef.current = false;
+      finalizedRef.current = false;
+      setBusyAction(null);
       toastManager.add({
         type: "error",
         title: gt`Could not schedule task`,
@@ -359,6 +543,7 @@ function SuggestedTaskCard({
       });
       return;
     }
+    setBusyAction(null);
     setScheduleOpen(false);
     applyTaskUpdated(result.data.task);
     applyWorkstreamItemUpserted(task.workstreamId, result.data.item, result.data.workstream);
@@ -371,12 +556,12 @@ function SuggestedTaskCard({
 
   const handleDismiss = async () => {
     if (busyAction !== null || isBeginningAny) return;
-    autoFileFiredRef.current = true;
+    finalizedRef.current = true;
     setBusyAction("dismiss");
     const result = await deleteWorkstreamItem(task.workstreamId, task.item.id);
-    setBusyAction(null);
     if (!result.ok) {
-      autoFileFiredRef.current = false;
+      finalizedRef.current = false;
+      setBusyAction(null);
       toastManager.add({
         type: "error",
         title: gt`Could not dismiss suggested task`,
@@ -391,6 +576,7 @@ function SuggestedTaskCard({
       });
       return;
     }
+    setBusyAction(null);
     applyTaskSuggestionRemoved(task.workstreamId, task.item.id);
     applyWorkstreamItemDeleted(task.workstreamId, task.item.id, result.data.workstream);
     holdControllerRef.current?.markFinalized();
@@ -398,12 +584,13 @@ function SuggestedTaskCard({
 
   const handleBeginNow = async () => {
     if (busyAction !== null || isBeginningAny) return;
-    autoFileFiredRef.current = true;
+    finalizedRef.current = true;
     const started = await onBegin(task);
     if (started) {
       holdControllerRef.current?.markFinalized();
     } else {
-      autoFileFiredRef.current = false;
+      finalizedRef.current = false;
+      syncHoldState();
     }
   };
 
@@ -608,6 +795,9 @@ function SuggestedTaskBannerConnected() {
   const allSuggestions = usePendingTaskSuggestions();
   const { beginTask, beginningTaskKey, isBeginningAny } = useBeginWorkstreamTask();
 
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tracks the last window pointer position so a card mounting under a stationary cursor pauses immediately
+  useEffect(() => subscribeWindowPointerTracker(), []);
+
   if (allSuggestions.length === 0) {
     return null;
   }
@@ -632,6 +822,8 @@ function SuggestedTaskBannerConnected() {
 
 export function SuggestedTaskBanner() {
   const context = useDockyardContext();
-  if (!context) return null;
+  const isBackground = use(BackgroundThreadContext);
+  const isHidden = use(HiddenThreadContext);
+  if (!context || isBackground || isHidden) return null;
   return <SuggestedTaskBannerConnected />;
 }

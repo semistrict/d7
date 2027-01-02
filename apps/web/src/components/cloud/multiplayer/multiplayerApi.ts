@@ -981,7 +981,24 @@ export function holdPendingTaskSuggestion(
   );
 }
 
-export function filePendingTaskSuggestion(
+export type FilePendingTaskSuggestionResult =
+  | {
+      readonly ok: true;
+      readonly data: {
+        readonly task: OrgPickupableTask;
+        readonly item: WorkstreamItemRecord;
+        readonly workstream: WorkstreamSummary;
+      };
+    }
+  | {
+      readonly ok: false;
+      readonly error: string;
+      readonly status?: number;
+      readonly autoFileAt?: number | null;
+      readonly serverNow?: number;
+    };
+
+export async function filePendingTaskSuggestion(
   workstreamId: string,
   itemId: string,
   body?: {
@@ -991,20 +1008,57 @@ export function filePendingTaskSuggestion(
     readonly schedule?: WorkstreamTaskScheduleInput | null | undefined;
     readonly autoFile?: boolean | undefined;
   },
-): Promise<
-  DockyardApiResult<{
-    readonly task: OrgPickupableTask;
-    readonly item: WorkstreamItemRecord;
-    readonly workstream: WorkstreamSummary;
-  }>
-> {
-  return fetchMultiplayerJson(
-    `/api/dockyard/workstreams/${encodeURIComponent(workstreamId)}/items/${encodeURIComponent(itemId)}/file`,
-    {
-      method: "POST",
-      body: JSON.stringify(body ?? {}),
-    },
-  );
+): Promise<FilePendingTaskSuggestionResult> {
+  try {
+    const res = await fetchDockyard(
+      `/api/dockyard/workstreams/${encodeURIComponent(workstreamId)}/items/${encodeURIComponent(itemId)}/file`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body ?? {}),
+      },
+    );
+    const contentType = res.headers.get("content-type") ?? "";
+    if (!contentType.includes("application/json")) {
+      return { ok: false, error: `HTTP ${res.status}`, status: res.status };
+    }
+    const payload = (await res.json()) as {
+      readonly task?: OrgPickupableTask;
+      readonly item?: WorkstreamItemRecord;
+      readonly workstream?: WorkstreamSummary;
+      readonly error?: string;
+      readonly autoFileAt?: number | null;
+      readonly serverNow?: number;
+    };
+    if (!res.ok) {
+      return {
+        ok: false,
+        error: payload.error ?? `HTTP ${res.status}`,
+        status: res.status,
+        ...(payload.autoFileAt !== undefined ? { autoFileAt: payload.autoFileAt } : {}),
+        ...(typeof payload.serverNow === "number" && Number.isFinite(payload.serverNow)
+          ? { serverNow: payload.serverNow }
+          : {}),
+      };
+    }
+    if (!payload.task || !payload.item || !payload.workstream) {
+      return { ok: false, error: `HTTP ${res.status}`, status: res.status };
+    }
+    return {
+      ok: true,
+      data: {
+        task: payload.task,
+        item: payload.item,
+        workstream: payload.workstream,
+      },
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error:
+        err instanceof Error ? err.message : (await getMessages())(msg("Network request failed")),
+    };
+  }
 }
 
 export type ClaimWorkstreamTaskResult =

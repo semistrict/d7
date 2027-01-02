@@ -6947,6 +6947,10 @@ describe("executable, scheduled, and agent-suggested workstream tasks", () => {
         alice,
       );
       expect(autoFileWhileHeldRes?.status).toBe(409);
+      expect(await autoFileWhileHeldRes!.json()).toMatchObject({
+        autoFileAt: null,
+        serverNow: baseTime,
+      });
 
       // Alice resumes auto-file -> alarm re-armed
       const resumeRes = await handleDockyardRoutes(
@@ -6980,6 +6984,10 @@ describe("executable, scheduled, and agent-suggested workstream tasks", () => {
         alice,
       );
       expect(earlyAutoFileRes?.status).toBe(409);
+      expect(await earlyAutoFileRes!.json()).toMatchObject({
+        autoFileAt: baseTime + 3000,
+        serverNow: baseTime,
+      });
 
       // Advance clock past auto_file_at and invoke alarm()
       vi.setSystemTime(baseTime + 3001);

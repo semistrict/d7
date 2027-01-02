@@ -1,10 +1,13 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 import {
+  computeAutoFileConflictDelayMs,
   computeSuggestedTaskRemainingMs,
   createSuggestedTaskHoldController,
   isLayoutShiftMouseLeave,
+  isPointInsideRect,
   isSuggestedTaskServerPaused,
   shouldApplyPendingTaskHoldUpdate,
+  shouldReleaseLayoutShiftHoldOnKey,
 } from "./suggestedTaskCountdown.logic";
 
 describe("suggestedTaskCountdown.logic", () => {
@@ -19,7 +22,43 @@ describe("suggestedTaskCountdown.logic", () => {
     expect(computeSuggestedTaskRemainingMs(null, 10_000, 6_000)).toBe(6_000);
   });
 
-  it("detects layout-shift mouseleave when the card shifts away from a stationary cursor", () => {
+  it("derives server-clock conflict backoff and detects server-paused 409 responses", () => {
+    expect(
+      computeAutoFileConflictDelayMs({
+        autoFileAt: null,
+        serverNow: 10_000,
+        fallbackMs: 1_000,
+        maxDelayMs: 6_000,
+      }),
+    ).toBeNull();
+
+    expect(
+      computeAutoFileConflictDelayMs({
+        autoFileAt: 13_400,
+        serverNow: 10_000,
+        fallbackMs: 1_000,
+        maxDelayMs: 6_000,
+      }),
+    ).toBe(3_500);
+
+    expect(
+      computeAutoFileConflictDelayMs({
+        autoFileAt: 10_200,
+        serverNow: 10_000,
+        fallbackMs: 1_000,
+        maxDelayMs: 6_000,
+      }),
+    ).toBe(1_000);
+
+    expect(
+      computeAutoFileConflictDelayMs({
+        fallbackMs: 1_000,
+        maxDelayMs: 6_000,
+      }),
+    ).toBe(1_000);
+  });
+
+  it("detects layout-shift mouseleave including recent smooth shifts and slight chasing movement", () => {
     const originalRect = { top: 400, right: 600, bottom: 500, left: 100 };
     const shiftedUpRect = { top: 220, right: 600, bottom: 320, left: 100 };
 
@@ -29,6 +68,27 @@ describe("suggestedTaskCountdown.logic", () => {
         lastPointer: { x: 250, y: 450 },
         lastRect: originalRect,
         currentRect: shiftedUpRect,
+      }),
+    ).toBe(true);
+
+    // Slight chasing move upward right past the old top edge during a shift is still a layout-shift leave.
+    expect(
+      isLayoutShiftMouseLeave({
+        eventPoint: { x: 250, y: 390 },
+        lastPointer: { x: 250, y: 402 },
+        lastRect: originalRect,
+        currentRect: shiftedUpRect,
+      }),
+    ).toBe(true);
+
+    // Smooth sub-pixel final frame after a recent observed shift is still recognized near the card.
+    expect(
+      isLayoutShiftMouseLeave({
+        eventPoint: { x: 250, y: 504 },
+        lastPointer: { x: 250, y: 498 },
+        lastRect: originalRect,
+        currentRect: originalRect,
+        recentLayoutShift: true,
       }),
     ).toBe(true);
 
@@ -49,8 +109,57 @@ describe("suggestedTaskCountdown.logic", () => {
         lastPointer: { x: 250, y: 450 },
         lastRect: originalRect,
         currentRect: shiftedUpRect,
+        recentLayoutShift: true,
       }),
     ).toBe(false);
+
+    expect(isPointInsideRect({ x: 250, y: 450 }, originalRect)).toBe(true);
+    expect(isPointInsideRect({ x: 250, y: 550 }, originalRect)).toBe(false);
+  });
+
+  it("ignores copy shortcuts and scroll navigation keys when releasing layout-shift holds", () => {
+    expect(shouldReleaseLayoutShiftHoldOnKey({ key: "c", metaKey: true })).toBe(false);
+    expect(shouldReleaseLayoutShiftHoldOnKey({ key: "c", ctrlKey: true })).toBe(false);
+    expect(shouldReleaseLayoutShiftHoldOnKey({ key: "ArrowDown" })).toBe(false);
+    expect(shouldReleaseLayoutShiftHoldOnKey({ key: "PageDown" })).toBe(false);
+    expect(shouldReleaseLayoutShiftHoldOnKey({ key: " " })).toBe(false);
+    expect(shouldReleaseLayoutShiftHoldOnKey({ key: "Shift" })).toBe(false);
+    expect(shouldReleaseLayoutShiftHoldOnKey({ key: "a" })).toBe(true);
+    expect(shouldReleaseLayoutShiftHoldOnKey({ key: "Escape" })).toBe(true);
+  });
+
+  it("tracks pending hold/resume transitions so a rapid leave waits for the refreshed deadline", async () => {
+    let resolvePause!: (result: { ok: true; task: { id: string } }) => void;
+    let resolveResume!: (result: { ok: true; task: { id: string } }) => void;
+    const pendingStates: boolean[] = [];
+    const controller = createSuggestedTaskHoldController<{ id: string }>({
+      onPendingChange: (pending) => pendingStates.push(pending),
+      sendHold: (paused) =>
+        new Promise((resolve) => {
+          if (paused) {
+            resolvePause = resolve;
+          } else {
+            resolveResume = resolve;
+          }
+        }),
+      onHoldConfirmed: () => {},
+    });
+
+    controller.sync({ isLocallyHeld: true, serverAutoFileAt: 10_000 });
+    expect(pendingStates).toEqual([true]);
+
+    // Leave before pause finishes: pending remains true until resume also resolves.
+    controller.sync({ isLocallyHeld: false, serverAutoFileAt: 10_000 });
+    resolvePause({ ok: true, task: { id: "wsi_1" } });
+    await vi.waitFor(() => {
+      expect(resolveResume).toBeTypeOf("function");
+    });
+    expect(pendingStates).toEqual([true]);
+
+    resolveResume({ ok: true, task: { id: "wsi_1" } });
+    await vi.waitFor(() => {
+      expect(pendingStates).toEqual([true, false]);
+    });
   });
 
   it("releases a pause that resolves after unmount via the serialized hold queue", async () => {
