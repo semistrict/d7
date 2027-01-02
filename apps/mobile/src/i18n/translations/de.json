@@ -4059,6 +4059,8 @@
   "7854883064210044": ["PR #", { "i": 1, "v": "v" }],
   "785ab3baf50c6767": ["Diese Sitzung auf ", ["environment"], " widerrufen?"],
   "786049ff32ad6d3f": "important",
+  "5893ea7ed495ef26": "Abweichung",
+  "5abee8f635bd58e6": "Abweichungen",
   "7862e9408c2e2094": "Das Relay hat die Verbindungsanfrage der Umgebung abgelehnt.",
   "7869c8cfc8bfe524": ["Die ", ["product"], "-Sitzung ist nicht verfügbar."],
   "786ba7fdc0d8c3cb": "Doppeltippen zum Öffnen. Gedrückt halten für Schnellaktionen.",
@@ -4750,8 +4752,12 @@
   ],
   "8cd74f9ea1fb9909": "Heute Vormittag",
   "8cdd3205cb66be11": "Could not update review state.",
+  "f7f4e450f08c3d3d": "Abweichungen von Nutzervorgaben",
+  "5026e2f54e1f7a88": "Code-Befunde",
   "8cdd7f00d12998d9": "Läuft gleich ab",
   "8ce1e5e9400aac65": "Nit",
+  "6cc8761ff1c56ae6": "Abweichung",
+  "702837a99c7757f5": "Code",
   "8cf08120081a2455": [
     [
       "term",

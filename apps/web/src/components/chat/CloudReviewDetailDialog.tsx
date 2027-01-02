@@ -1,6 +1,8 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
   cloudFindingDecisionLabel,
+  cloudFindingIsDeviation,
+  cloudFindingKindLabel,
   cloudFindingQuickActionLabel,
   cloudFindingSeverityLabel,
   cloudReviewCommitRange,
@@ -8,7 +10,7 @@ import {
   cloudReviewStateLabel,
   cloudReviewVerdictLabel,
   formatCloudReviewLocation,
-  sortCloudFindings,
+  partitionCloudFindings,
 } from "@t3tools/client-runtime/cloud-reviews";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import {
@@ -112,7 +114,9 @@ function FindingDetailCard({
   const [replyDraft, setReplyDraft] = useState("");
   const [sendingReply, setSendingReply] = useState(false);
 
+  const isDeviation = cloudFindingIsDeviation(finding);
   const severityLabel = cloudFindingSeverityLabel(finding.severity, m);
+  const kindLabel = isDeviation ? cloudFindingKindLabel("deviation", m) : null;
   const decisionLabel = cloudFindingDecisionLabel(finding.decision, m);
   const isUnresolved = finding.decision === "open" || finding.decision === "accepted";
 
@@ -133,10 +137,10 @@ function FindingDetailCard({
       <div className="flex items-start justify-between gap-2">
         <div className="flex min-w-0 flex-1 items-start gap-2">
           <span
-            aria-label={severityLabel}
+            aria-label={kindLabel ? `${kindLabel} (${severityLabel})` : severityLabel}
             className={cn(
               "mt-1.5 size-2 shrink-0 rounded-full",
-              SEVERITY_DOT_CLASS[finding.severity],
+              isDeviation ? "bg-warning" : SEVERITY_DOT_CLASS[finding.severity],
             )}
           />
           <div className="min-w-0 flex-1">
@@ -149,6 +153,11 @@ function FindingDetailCard({
               />
             </div>
             <div className="mt-1 flex flex-wrap items-center gap-1.5 text-2xs text-muted-foreground">
+              {kindLabel ? (
+                <Badge variant="warning" size="sm">
+                  {kindLabel}
+                </Badge>
+              ) : null}
               <Badge variant="outline" size="sm">
                 {severityLabel}
               </Badge>
@@ -392,7 +401,8 @@ export function CloudReviewDetailDialog({
   const [submitComment, setSubmitComment] = useState("");
 
   const activeReview = detail ?? review;
-  const findings = sortCloudFindings(activeReview.findings);
+  const { codeFindings, deviationFindings } = partitionCloudFindings(activeReview.findings);
+  const findingsCount = codeFindings.length + deviationFindings.length;
   const commitRange = cloudReviewCommitRange(activeReview);
   const hasWalkthrough = Boolean(detail?.walkthrough && detail.walkthrough.steps.length > 0);
   const responses = detail?.responses ?? [];
@@ -644,7 +654,7 @@ export function CloudReviewDetailDialog({
                 onClick={() => setTab("findings")}
               >
                 <T>
-                  Findings (<Var>{findings.length}</Var>)
+                  Findings (<Var>{findingsCount}</Var>)
                 </T>
               </Button>
               {hasWalkthrough ? (
@@ -675,21 +685,57 @@ export function CloudReviewDetailDialog({
             </div>
 
             {tab === "findings" ? (
-              findings.length > 0 ? (
-                <ul className="m-0 flex list-none flex-col gap-2 p-0">
-                  {findings.map((finding) => (
-                    <FindingDetailCard
-                      key={finding.id}
-                      finding={finding}
-                      workstreamId={activeReview.workstreamId}
-                      canOperate={canOperate}
-                      busy={busy}
-                      onQuickAction={(id, action) => void handleQuickAction(id, action)}
-                      onReopen={(id) => void handleReopenFinding(id)}
-                      onReply={handleReplyFinding}
-                    />
-                  ))}
-                </ul>
+              findingsCount > 0 ? (
+                <div className="flex flex-col gap-3">
+                  {deviationFindings.length > 0 ? (
+                    <div className="flex flex-col gap-2">
+                      <h4 className="text-xs font-medium text-warning-foreground">
+                        <T>
+                          Deviations from user guidance (<Var>{deviationFindings.length}</Var>)
+                        </T>
+                      </h4>
+                      <ul className="m-0 flex list-none flex-col gap-2 p-0">
+                        {deviationFindings.map((finding) => (
+                          <FindingDetailCard
+                            key={finding.id}
+                            finding={finding}
+                            workstreamId={activeReview.workstreamId}
+                            canOperate={canOperate}
+                            busy={busy}
+                            onQuickAction={(id, action) => void handleQuickAction(id, action)}
+                            onReopen={(id) => void handleReopenFinding(id)}
+                            onReply={handleReplyFinding}
+                          />
+                        ))}
+                      </ul>
+                    </div>
+                  ) : null}
+                  {codeFindings.length > 0 ? (
+                    <div className="flex flex-col gap-2">
+                      {deviationFindings.length > 0 ? (
+                        <h4 className="text-xs font-medium text-muted-foreground">
+                          <T>
+                            Code findings (<Var>{codeFindings.length}</Var>)
+                          </T>
+                        </h4>
+                      ) : null}
+                      <ul className="m-0 flex list-none flex-col gap-2 p-0">
+                        {codeFindings.map((finding) => (
+                          <FindingDetailCard
+                            key={finding.id}
+                            finding={finding}
+                            workstreamId={activeReview.workstreamId}
+                            canOperate={canOperate}
+                            busy={busy}
+                            onQuickAction={(id, action) => void handleQuickAction(id, action)}
+                            onReopen={(id) => void handleReopenFinding(id)}
+                            onReply={handleReplyFinding}
+                          />
+                        ))}
+                      </ul>
+                    </div>
+                  ) : null}
+                </div>
               ) : (
                 <div className="flex items-center gap-2 rounded-lg border border-border/50 bg-muted/25 px-3 py-4 text-xs text-muted-foreground">
                   <CheckCircle2Icon aria-hidden className="size-4 text-success" />

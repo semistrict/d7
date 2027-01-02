@@ -342,6 +342,10 @@ export async function handleDockyardReviewRoutes(
           {
             title,
             ...(typeof body.instructions === "string" ? { instructions: body.instructions } : {}),
+            ...(typeof body.userGuidance === "string" ? { userGuidance: body.userGuidance } : {}),
+            ...(typeof body.userGuidanceTruncated === "boolean"
+              ? { userGuidanceTruncated: body.userGuidanceTruncated }
+              : {}),
             ...(resolvedProjectId ? { projectId: resolvedProjectId } : {}),
             ...(typeof body.localProjectId === "string"
               ? { localProjectId: body.localProjectId }

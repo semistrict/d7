@@ -713,4 +713,182 @@ describe("Dockyard 7 Cloud reviews", () => {
       projectId: setProjectData.projectId,
     });
   });
+
+  it("stores userGuidance (clamped to 32 KB), omits it from live broadcasts, surfaces it to reviewers, and tracks deviation findings separately", async () => {
+    const { org, env } = await createHarness();
+    const aliceSession = makeSession("gh_org_reviews", "gh:1", "alice");
+    const broadcasted: Array<Record<string, unknown>> = [];
+    const origBroadcast = (
+      org as unknown as { broadcastCloudReviewUpserted: (review: Record<string, unknown>) => void }
+    ).broadcastCloudReviewUpserted.bind(org);
+    (
+      org as unknown as { broadcastCloudReviewUpserted: (review: Record<string, unknown>) => void }
+    ).broadcastCloudReviewUpserted = (review) => {
+      broadcasted.push(review);
+      origBroadcast(review);
+    };
+
+    // 1. Machine-collected local.userGuidance overrides caller-supplied input.userGuidance,
+    //    is omitted from request/findings/finish replies, and is returned on show/start.
+    const reqRes = await callThreadTool(org, actionCaller({ threadId: "thr_impl_1" }), {
+      name: "reviews.request",
+      arguments: {
+        title: "Verify user guidance & deviations",
+        repo: "github.com/acme/app",
+        userGuidance: "Implementer paraphrase that must not override real user guidance",
+      },
+      context: {
+        userGuidance: {
+          summary:
+            "Thread: thr_impl_1\n\n### 1. User request\nOnly update foo.ts, never touch bar.ts.",
+          truncated: true,
+        },
+      },
+    });
+    expect(reqRes.status).toBe(200);
+    const reqBody = (
+      (await reqRes.json()) as {
+        result: {
+          review: { id: string; userGuidance?: string; userGuidanceTruncated?: boolean };
+          guidance: string;
+        };
+      }
+    ).result;
+    const reviewId = reqBody.review.id;
+    expect(reqBody.review.userGuidance).toBeUndefined();
+    expect(reqBody.review.userGuidanceTruncated).toBe(true);
+    expect(reqBody.guidance).toContain('kind: "deviation"');
+    expect(reqBody.guidance).toContain("t3_thread_read");
+    expect(reqBody.guidance).toContain("thr_impl_1");
+
+    // List summary omits userGuidance to stay lean
+    const listRes = await callThreadTool(org, actionCaller({ threadId: "thr_rev_1" }), {
+      name: "reviews.list",
+      arguments: {},
+    });
+    const listBody = (
+      (await listRes.json()) as { result: Array<{ id: string; userGuidance?: string }> }
+    ).result;
+    expect(listBody.find((r) => r.id === reviewId)?.userGuidance).toBeUndefined();
+
+    // Reviewer calls show and start -> both expose full userGuidance + truncation flag + reviewerGuidance
+    const showRes = await callThreadTool(org, actionCaller({ threadId: "thr_rev_1" }), {
+      name: "reviews.show",
+      arguments: { reviewId },
+    });
+    const showBody = (
+      (await showRes.json()) as {
+        result: {
+          userGuidance?: string;
+          userGuidanceTruncated?: boolean;
+        };
+      }
+    ).result;
+    expect(showBody.userGuidance).toContain("Only update foo.ts, never touch bar.ts.");
+    expect(showBody.userGuidanceTruncated).toBe(true);
+
+    const startRes = await callThreadTool(org, actionCaller({ threadId: "thr_rev_1" }), {
+      name: "reviews.start",
+      arguments: { reviewId },
+    });
+    const startBody = (
+      (await startRes.json()) as {
+        result: {
+          review: { userGuidance?: string; userGuidanceTruncated?: boolean };
+          reviewerGuidance: string;
+        };
+      }
+    ).result;
+    expect(startBody.review.userGuidance).toContain("Only update foo.ts, never touch bar.ts.");
+    expect(startBody.review.userGuidanceTruncated).toBe(true);
+    expect(startBody.reviewerGuidance).toContain('kind: "deviation"');
+    expect(startBody.reviewerGuidance).toContain("t3_thread_read");
+    expect(startBody.reviewerGuidance).toContain("thr_impl_1");
+
+    // Reviewer reports one ordinary code finding and one deviation finding (without explicit severity)
+    const findingsRes = await callThreadTool(org, actionCaller({ threadId: "thr_rev_1" }), {
+      name: "reviews.findings",
+      arguments: {
+        reviewId,
+        findings: [
+          {
+            title: "Null dereference in foo.ts",
+            summary: "foo() may be null.",
+            severity: "important",
+            file: "foo.ts",
+            line: 12,
+          },
+          {
+            kind: "deviation",
+            title: "Refactored bar.ts despite explicit instruction not to touch it",
+            summary: "User explicitly asked never to touch bar.ts.",
+            file: "bar.ts",
+            line: 1,
+          },
+        ],
+      },
+    });
+    expect(findingsRes.status).toBe(200);
+    const findingsBody = (
+      (await findingsRes.json()) as {
+        result: {
+          review: {
+            userGuidance?: string;
+            counts: {
+              important: number;
+              preExisting: number;
+              nits: number;
+              deviations?: number;
+              open: number;
+            };
+            findings: Array<{ id: number; kind?: string; severity: string }>;
+          };
+        };
+      }
+    ).result;
+    // Write reply omits 32 KB userGuidance body; severity counts remain inclusive for legacy clients
+    expect(findingsBody.review.userGuidance).toBeUndefined();
+    expect(findingsBody.review.counts).toMatchObject({
+      important: 2,
+      preExisting: 0,
+      nits: 0,
+      deviations: 1,
+      open: 2,
+    });
+    expect(findingsBody.review.findings[0]?.kind).toBeUndefined();
+    expect(findingsBody.review.findings[1]?.kind).toBe("deviation");
+    expect(findingsBody.review.findings[1]?.severity).toBe("important");
+
+    // Live review.upserted summaries never leak userGuidance or userGuidanceTruncated
+    expect(broadcasted.length).toBeGreaterThan(0);
+    for (const summary of broadcasted) {
+      expect(summary).not.toHaveProperty("userGuidance");
+      expect(summary).not.toHaveProperty("userGuidanceTruncated");
+    }
+
+    // 2. Oversized HTTP userGuidance is clamped to <= 32 KB and marked truncated
+    const oversized = "x".repeat(40 * 1024);
+    const httpCreate = await handleDockyardRoutes(
+      new Request("https://acme.d7.example/api/dockyard/reviews", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Origin: "https://acme.d7.example" },
+        body: JSON.stringify({
+          title: "Oversized guidance clamp",
+          repo: "github.com/acme/app",
+          userGuidance: oversized,
+        }),
+      }),
+      env,
+      aliceSession,
+    );
+    expect(httpCreate?.status).toBe(201);
+    const httpCreateData = (await httpCreate!.json()) as {
+      review: { userGuidance?: string; userGuidanceTruncated?: boolean };
+    };
+    expect(httpCreateData.review.userGuidanceTruncated).toBe(true);
+    expect(
+      new TextEncoder().encode(httpCreateData.review.userGuidance ?? "").byteLength,
+    ).toBeLessThanOrEqual(32 * 1024);
+    expect(httpCreateData.review.userGuidance).toContain("t3_thread_read");
+  });
 });

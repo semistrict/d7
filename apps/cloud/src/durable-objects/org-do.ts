@@ -12997,7 +12997,15 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
   }
 
   private toCloudReviewSummary(detail: CloudReviewDetail): CloudReview {
-    const { responses: _r, events: _e, walkthrough: _w, reviewers, ...rest } = detail;
+    const {
+      responses: _r,
+      events: _e,
+      walkthrough: _w,
+      userGuidance: _ug,
+      userGuidanceTruncated: _ugt,
+      reviewers,
+      ...rest
+    } = detail;
     return {
       ...rest,
       reviewers: reviewers.map(({ reportMarkdown: _report, ...reviewer }) => reviewer),
@@ -13143,8 +13151,10 @@ export class OrgDO extends DurableObject<AppEnv> implements WorkstreamThreadsOrg
             : loc.path,
         )
         .join(", ");
+      const findingKindLabel =
+        finding.kind === "deviation" ? `deviation, ${finding.severity}` : finding.severity;
       const bodyParts = [
-        `Deferred from D7 Review ${review.id} (${review.title}), finding F${finding.id} (${finding.severity}).`,
+        `Deferred from D7 Review ${review.id} (${review.title}), finding F${finding.id} (${findingKindLabel}).`,
         finding.summary ? `\n${finding.summary}` : "",
         finding.failureScenario ? `\nFailure scenario: ${finding.failureScenario}` : "",
         locText ? `\nLocations: ${locText}` : "",

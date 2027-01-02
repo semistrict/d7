@@ -205,7 +205,7 @@ export const kinds: Readonly<Record<string, Kind>> = {
     prefix: "rev_",
     self: { reviewId: "id" },
     read: { action: "reviews.show", id: "reviewId" },
-    details: ["responses", "events", "walkthrough"],
+    details: ["responses", "events", "walkthrough", "userGuidance", "userGuidanceTruncated"],
     methods: {
       start: { action: "reviews.start" },
       report: { action: "reviews.findings", args: [{ field: "findings" }] },
