@@ -69,6 +69,7 @@ export function createDurableObjectState(
   const background: Array<Promise<unknown>> = [];
   let ready: Promise<void> = Promise.resolve();
   const state = {
+    id: { toString: () => "durable-object" },
     alarmAt: () => alarmAt,
     background: async () => {
       for (let awaited = 0; awaited < background.length;) {

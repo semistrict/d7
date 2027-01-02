@@ -46,6 +46,8 @@ export interface CloudPiThreadHost {
   readonly getWorkstreamOrgId?: (threadId: string) => string | null;
   readonly canMutate?: (conversationId?: string) => boolean;
   readonly getDefaultModelSelection?: () => { readonly instanceId: string; readonly model: string };
+  /** Of a thread with a checkout of its own. A delegate works in that of its parent. */
+  readonly getWorktreePath: (threadId: string) => string | null;
   readonly getServerRuntime: () => ReturnType<typeof makeDoServerCoreRuntime>;
   readonly getRpcContext: () => DoWsRpcContext | null;
   readonly scheduleAlarm: (atMs: number | null) => Promise<void>;
@@ -1942,6 +1944,7 @@ export function createCloudPiThreadExtension(host: CloudPiThreadHost): Extension
             threadId: childThreadId,
             projectId,
             title,
+            worktreePath: host.getWorktreePath(parentThreadId),
             ...(modelSelection ? { modelSelection } : {}),
             runtimeMode: "full-access",
             interactionMode: "default",

@@ -18,7 +18,7 @@ import {
 } from "@t3tools/shared/dpop";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import type { PiTurn } from "@t3tools/contracts/cloudPiProcess";
-import type { AppEnv, LinuxVmDoExecOptions } from "../env.ts";
+import type { AppEnv } from "../env.ts";
 import {
   buildCloudPiServerProvider,
   createCloudPiModels,
@@ -48,6 +48,7 @@ import {
   machineTransport,
 } from "../http/machines.ts";
 import { createDurableObjectState, upgradeSocket } from "../testing/durableObject.ts";
+import { createLinuxVms } from "../testing/linuxVms.ts";
 import type { TransactReply, TransactRequest } from "../transact/transact.ts";
 
 const decodeThreadProjection = Schema.decodeUnknownSync(
@@ -70,7 +71,7 @@ vi.mock("cloudflare:workers", () => ({
   },
 }));
 
-const { CloudMachineDO, registerCloudMachineVmFactory } = await import("./cloud-machine-do.ts");
+const { CloudMachineDO } = await import("./cloud-machine-do.ts");
 
 async function makeDpopKeyPair() {
   const pair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, [
@@ -122,7 +123,6 @@ function makeTestEnv(overrides?: Partial<AppEnv>): AppEnv {
 
 describe("CloudMachineDO", () => {
   afterEach(() => {
-    registerCloudMachineVmFactory(null);
     vi.restoreAllMocks();
   });
 
@@ -300,20 +300,14 @@ describe("CloudMachineDO", () => {
     expect(afterRevoke.status).toBe(404);
   });
 
-  it("executes commands via registered VM and completes a durable alarm-driven agent run", async () => {
+  it("executes commands in the Linux VM and completes a durable alarm-driven agent run", async () => {
     const ctx = createDurableObjectState();
-    const env = makeTestEnv();
+    const vms = createLinuxVms({ exec: () => ({ stdout: "fork-ok\n" }) });
+    const env = makeTestEnv({ LINUX_VM_DO: vms.namespace });
     const machine = new CloudMachineDO(ctx, env);
     const baseUrl = "https://m-c0d000000000000000000000000000000000000000000002.d7.example";
     machine.enroll("gh:alice", "Agent DO", "env-cloud-2");
-
-    const executed: string[] = [];
-    registerCloudMachineVmFactory(async () => ({
-      exec: async (cmd, args) => {
-        executed.push([cmd, ...args].join(" "));
-        return { exitCode: 0, stdout: "fork-ok\n", stderr: "" };
-      },
-    }));
+    const executed = () => vms.machines.get(ctx.id.toString())?.commands;
 
     const key = await makeDpopKeyPair();
     const issued = await machine.issueCredential("gh:alice", key.thumbprint);
@@ -343,8 +337,8 @@ describe("CloudMachineDO", () => {
       }),
     );
     expect(execRes.status).toBe(200);
-    expect(await execRes.json()).toEqual({ exitCode: 0, stdout: "fork-ok\n", stderr: "" });
-    expect(executed).toEqual(["/bin/bash -c echo hi | tr a-z A-Z"]);
+    expect(await execRes.json()).toMatchObject({ exitCode: 0, stdout: "fork-ok\n", stderr: "" });
+    expect(executed()).toEqual(["/bin/bash -c echo hi | tr a-z A-Z"]);
 
     // 2. Durable multi-step agent loop via POST /api/do/runs + alarm()
     let llmStep = 0;
@@ -418,7 +412,7 @@ describe("CloudMachineDO", () => {
     expect(runs).toHaveLength(1);
     expect(runs[0]?.status).toBe("completed");
     expect(runs[0]?.messages_json).toContain("Verified hotbed ps inside Linux DO.");
-    expect(executed).toContain("/bin/bash -c hotbed ps");
+    expect(executed()).toContain("/bin/bash -c hotbed ps");
   });
 
   it("creates, routes, and unlinks disjoint cloud- machines without overlapping 48-hex desktop IDs", async () => {
@@ -636,7 +630,7 @@ describe("CloudMachineDO", () => {
     expect(configReply.exit._tag).toBe("Success");
     expect(configReply.exit.value.environment.environmentId).toBe("env-cloud-3");
     expect(configReply.exit.value.environment.capabilities.worktreeLaunchWithoutBaseRef).toBe(true);
-    expect(configReply.exit.value.settings.defaultThreadEnvMode).toBe("local");
+    expect(configReply.exit.value.settings.defaultThreadEnvMode).toBe("worktree");
     expect(configReply.exit.value.cwd).toBe("/home/agent/workspace");
 
     await machine.webSocketMessage(
@@ -1107,6 +1101,7 @@ describe("CloudMachineDO", () => {
 
     const env = {
       SESSION_SECRET: "test-secret-0123456789abcdef0123456789",
+      LINUX_VM_DO: createLinuxVms().namespace,
       USER_PROFILE_DO: {
         getByName: () => ({
           listCachedOrgs: async () => [{ orgId: "org_1", isPersonal: false }],
@@ -1138,10 +1133,6 @@ describe("CloudMachineDO", () => {
         }),
       },
     } as unknown as AppEnv;
-
-    registerCloudMachineVmFactory(async () => ({
-      exec: async () => ({ exitCode: 0, stdout: "ok\n", stderr: "" }),
-    }));
 
     const machine = new CloudMachineDO(state as unknown as DurableObjectState, env);
     machine.enroll("usr_alice", "Dockyard Cloud", "env_cloud_ws", `cloud-${"1".repeat(42)}`);
@@ -1210,10 +1201,9 @@ describe("CloudMachineDO", () => {
 
   it("supports multiplayer collab live view, collaborator prompts, and access revocation on CloudMachineDO", async () => {
     const state = createDurableObjectState();
-    const env = makeTestEnv();
-    registerCloudMachineVmFactory(async () => ({
-      exec: async () => ({ exitCode: 0, stdout: "collab-ok\n", stderr: "" }),
-    }));
+    const env = makeTestEnv({
+      LINUX_VM_DO: createLinuxVms({ exec: () => ({ stdout: "collab-ok\n" }) }).namespace,
+    });
     const machine = new CloudMachineDO(state as unknown as DurableObjectState, env);
     machine.enroll("usr_alice", "Dockyard Cloud", "env_cloud_mp", `cloud-${"2".repeat(42)}`);
 
@@ -1410,6 +1400,7 @@ describe("CloudMachineDO", () => {
     const alarms: Array<number | null> = [];
     let scheduledBroadcasts = 0;
     const threadExt = createCloudPiThreadExtension({
+      getWorktreePath: () => null,
       env,
       sql: state.storage.sql as never,
       getMachineInfo: () => ({
@@ -1838,7 +1829,6 @@ describe("CloudMachineDO", () => {
       } as unknown as AppEnv["ORG_DO"],
     });
 
-    registerCloudMachineVmFactory(null);
     const machine = new CloudMachineDO(state as unknown as DurableObjectState, env);
     const machineId = `cloud-${"9".repeat(42)}`;
     machine.enroll("usr_alice", "Dockyard Cloud", "env_cloud_parity", machineId);
@@ -2149,7 +2139,25 @@ describe("CloudMachineDO", () => {
 
     try {
       const state = createDurableObjectState();
+      const execCalls: Array<{ cmd: string; args: ReadonlyArray<string> }> = [];
+      const cloneTokens: Array<string | null | undefined> = [];
+      const vms = createLinuxVms({
+        exec: async (cmd, args, opts) => {
+          if (!args.at(-1)?.endsWith(".d7-vm.cloning")) return;
+          execCalls.push({ cmd, args });
+          if (cmd !== "git") return;
+          cloneTokens.push(
+            await opts?.githubToken?.("semistrict/d7"),
+            await opts?.githubToken?.("semistrict/other"),
+          );
+          return {
+            stderr: "fatal: github.com answered 404 for /semistrict/d7.git",
+            exitCode: 128,
+          };
+        },
+      });
       const env = makeTestEnv({
+        LINUX_VM_DO: vms.namespace,
         USER_PROFILE_DO: {
           getByName: () => ({
             getFreshForgeToken: async () => ({ accessToken: "gho_cloud_secret_token" }),
@@ -2243,6 +2251,7 @@ describe("CloudMachineDO", () => {
         },
       });
 
+      await state.background();
       const cloneChunks = messages
         .map((raw) => JSON.parse(raw) as { _tag: string; requestId?: string; values?: unknown[] })
         .filter((m) => m._tag === "Chunk" && m.requestId === "sub-clones");
@@ -2287,29 +2296,6 @@ describe("CloudMachineDO", () => {
         ],
       });
 
-      const execCalls: Array<{ cmd: string; args: ReadonlyArray<string> }> = [];
-      const cloneTokens: Array<string | null | undefined> = [];
-      const writeChunks: Array<string> = [];
-      registerCloudMachineVmFactory(async () => ({
-        exec: async (cmd, args, opts) => {
-          execCalls.push({ cmd, args });
-          if (cmd === "git") {
-            cloneTokens.push(
-              await opts?.githubToken?.("semistrict/d7"),
-              await opts?.githubToken?.("semistrict/other"),
-            );
-            return {
-              stdout: "",
-              stderr: "fatal: github.com answered 404 for /semistrict/d7.git",
-              exitCode: 128,
-            };
-          }
-          if (args[1]?.includes("base64 -d")) {
-            writeChunks.push(args[4] ?? "");
-          }
-          return { stdout: "", stderr: "", exitCode: 0 };
-        },
-      }));
       const directCloneFail = await rpcCall(
         "clone-vm-fail",
         WS_METHODS.sourceControlCloneRepository,
@@ -2340,17 +2326,6 @@ describe("CloudMachineDO", () => {
         destinationPath: "/etc/d7",
       });
       expect(outOfWorkspace?._tag).toBe("Failure");
-
-      // Large projects.writeFile payloads are chunked below Linux MAX_ARG_STRLEN.
-      const largeContent = "A".repeat(120_000);
-      const writeRes = await rpcCall("write-large", WS_METHODS.projectsWriteFile, {
-        cwd: "/home/agent/workspace/d7",
-        relativePath: ".env.local",
-        contents: largeContent,
-      });
-      expect(writeRes?._tag).toBe("Success");
-      expect(writeChunks.length).toBeGreaterThan(1);
-      expect(writeChunks.every((chunk) => chunk.length <= 48_000)).toBe(true);
 
       // A project can be renamed, and removed with the threads its person confirmed.
       const project = { projectId: "proj-d7-cloud" };
@@ -2420,7 +2395,6 @@ describe("CloudMachineDO", () => {
       });
       expect(refsAfterRemoval?.value).toMatchObject({ isRepo: false });
     } finally {
-      registerCloudMachineVmFactory(null);
       fetchMock.mockRestore();
     }
   });
@@ -2566,6 +2540,7 @@ describe("CloudMachineDO", () => {
         web_url: "https://github.com/semistrict/d7",
         default_branch: "main",
         created_at: 1,
+        head: null,
       });
       const ext = createCloudPiGithubWorkspaceExtension({
         env,
@@ -2693,24 +2668,23 @@ describe("CloudMachineDO", () => {
   });
 
   it("routes regular chat, tool replay, workspace files and revoke through the bound Linux VM", async () => {
-    registerCloudMachineVmFactory(null);
     const ctx = createDurableObjectState();
-    const writtenFiles = new Map<string, string>();
     const gitTokens: Array<string | null | undefined> = [];
-    let destroyedCount = 0;
 
+    const runs: Array<{ cwd: string; machine: string; prompt: string }> = [];
     const turns: PiTurn[] = [];
     const shellCalls: string[] = [];
-    const fakeStub = {
-      async runPi(_cwd: string, turn: PiTurn) {
+    const vms = createLinuxVms({
+      async runPi(cwd, turn, machine) {
         turns.push(turn);
+        runs.push({ cwd, machine, prompt: turn.prompt });
         if (turn.prompt === "second") {
           await turn.execute("same-call", "bash", { command: "pwd" });
           await turn.execute("same-call", "bash", { command: "pwd" });
         }
         return { stdout: "Linux Pi reply", stderr: "", exitCode: 0, signal: null };
       },
-      async exec(cmd: string, args: ReadonlyArray<string> = [], opts?: LinuxVmDoExecOptions) {
+      async exec(cmd, args, opts) {
         if (cmd === "/bin/bash" && args[1] === "pwd") shellCalls.push(args[1]);
         if (cmd === "git" || args[1] === "git fetch") {
           gitTokens.push(
@@ -2718,41 +2692,9 @@ describe("CloudMachineDO", () => {
             await opts?.githubToken?.("semistrict/other"),
           );
         }
-        return {
-          stdout: `linux-vm-do:${cmd} ${args.join(" ")}`,
-          stderr: "",
-          exitCode: 0,
-          signal: null,
-        };
+        return { stdout: `linux-vm-do:${cmd} ${args.join(" ")}` };
       },
-      async writeFile(path: string, contentBase64: string) {
-        writtenFiles.set(path, contentBase64);
-      },
-      async readFile(path: string) {
-        const b64 = writtenFiles.get(path);
-        if (!b64) return { exists: false };
-        return {
-          exists: true,
-          isDirectory: false,
-          contentBase64: b64,
-          sizeBytes: Buffer.from(b64, "base64").byteLength,
-          truncated: false,
-        };
-      },
-      async flush() {},
-      async status() {
-        return {
-          booted: true,
-          cellId: "0000000000001/0000000000001",
-          cladefsBacked: true,
-          diskSizeBytes: 32 * 1024 ** 3,
-          memoryMiB: 48,
-        };
-      },
-      async destroy() {
-        destroyedCount += 1;
-      },
-    };
+    });
 
     const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
@@ -2772,10 +2714,7 @@ describe("CloudMachineDO", () => {
     try {
       const env = makeTestEnv({
         AI: { run: vi.fn() } as unknown as Ai,
-        LINUX_VM_DO: {
-          idFromName: (name: string) => ({ toString: () => `vm:${name}` }) as DurableObjectId,
-          get: () => fakeStub,
-        },
+        LINUX_VM_DO: vms.namespace,
         USER_PROFILE_DO: {
           getByName: () => ({
             getFreshForgeToken: async () => ({
@@ -2805,7 +2744,7 @@ describe("CloudMachineDO", () => {
       );
       const { access_token: accessToken } = (await tokenRes.json()) as { access_token: string };
 
-      // Direct /api/do/exec runs against LINUX_VM_DO without needing registerCloudMachineVmFactory.
+      // Direct /api/do/exec runs against LINUX_VM_DO.
       const execUrl = `${baseUrl}/api/do/exec`;
       const execRes = await machineDo.fetch(
         new Request(execUrl, {
@@ -2895,7 +2834,9 @@ describe("CloudMachineDO", () => {
         contents: "hello cladefs",
       });
       expect(writeRes?._tag).toBe("Success");
-      expect(writtenFiles.get("/home/agent/workspace/d7/notes.txt")).toBe(btoa("hello cladefs"));
+      expect(
+        vms.machines.get(ctx.id.toString())?.files.get("/home/agent/workspace/d7/notes.txt"),
+      ).toBe(btoa("hello cladefs"));
 
       const readRes = await rpcCall("r1", WS_METHODS.projectsReadFile, {
         cwd: "/home/agent/workspace/d7",
@@ -2935,6 +2876,42 @@ describe("CloudMachineDO", () => {
         );
       await fetchInGuest();
       expect(gitTokens).toEqual(["gho_vm_token", null, "gho_vm_token", null]);
+
+      // A thread in a project with a repository works in a machine and at a path of its own.
+      const worktreeLaunch = await rpcCall("launch-2", ORCHESTRATION_V2_WS_METHODS.launchThread, {
+        commandId: "launch-2",
+        projectId,
+        title: "Worktree chat",
+        workspaceStrategy: { type: "worktree", baseRef: "main" },
+        initialMessage: { text: "third" },
+      });
+      await ctx.background();
+      const own = worktreeLaunch!.value as {
+        threadId: string;
+        projection: { thread: { worktreePath: string } };
+      };
+      const worktreePath = own.projection.thread.worktreePath;
+      expect(worktreePath).toBe(`/home/agent/worktrees/d7/${own.threadId}`);
+      expect(runs.at(-1)).toMatchObject({ cwd: worktreePath, prompt: "third" });
+      expect(runs.at(-1)!.machine).not.toBe(ctx.id.toString());
+      expect(runs[0]!.machine).toBe(ctx.id.toString());
+      const notes = { cwd: worktreePath, relativePath: "notes.txt" };
+      await rpcCall("w2", WS_METHODS.projectsWriteFile, { ...notes, contents: "own" });
+      expect((await rpcCall("r2", WS_METHODS.projectsReadFile, notes))?.value).toMatchObject({
+        contents: "own",
+      });
+      expect(
+        (await rpcCall("refs", WS_METHODS.vcsListRefs, { cwd: worktreePath }))?.value,
+      ).toMatchObject({ isRepo: true });
+      await rpcCall("delete-thread", dispatch, {
+        type: "thread.delete",
+        commandId: "delete-thread",
+        threadId: own.threadId,
+      });
+      await ctx.background();
+      expect(vms.machines.has(runs.at(-1)!.machine)).toBe(false);
+      gitTokens.length = 4;
+
       const deleted = await rpcCall("delete", dispatch, {
         type: "project.delete",
         commandId: "delete",
@@ -2959,16 +2936,15 @@ describe("CloudMachineDO", () => {
       ]);
       expect(ghExt.sections).toEqual([]);
 
-      // Unlinking the cloud machine destroys the companion LINUX_VM_DO.
+      // Unlinking the cloud machine destroys its Linux machines.
       await machineDo.revoke("usr_alice");
-      expect(destroyedCount).toBe(1);
+      expect(vms.machines.size).toBe(0);
     } finally {
       fetchMock.mockRestore();
     }
   });
 
   it("tells workstreams when a cloud thread has an open question, and reads each thread once for all of them", async () => {
-    registerCloudMachineVmFactory(null);
     const ctx = createDurableObjectState();
     const links: Array<{ threadId: string; environmentId: string }> = [];
     const statuses: string[] = [];

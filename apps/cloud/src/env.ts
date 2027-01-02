@@ -55,6 +55,8 @@ export interface LinuxVmDoStub {
   writeFile(path: string, contentBase64: string): Promise<void>;
   readFile(path: string, opts?: { readonly maxBytes?: number }): Promise<LinuxVmDoReadFileResult>;
   flush(): Promise<void>;
+  /** Gives a machine without a disk a fork of another's. False if it starts with a blank one instead. */
+  forkFrom(parent: string): Promise<boolean>;
   status(): Promise<LinuxVmDoStatus>;
   destroy(): Promise<void>;
 }

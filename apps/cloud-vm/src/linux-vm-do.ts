@@ -80,7 +80,13 @@ export interface LinuxVmReadFileResult {
   readonly truncated?: boolean;
 }
 
+interface LinuxVmExports {
+  readonly LinuxVmDO: DurableObjectNamespace<LinuxVmDO>;
+}
+
 const WORKSPACE_BASE_DIR = "/home/agent/workspace";
+/** Where a thread's own machine has its project. */
+const WORKTREES_BASE_DIR = "/home/agent/worktrees";
 const VM_MEMORY_MIB = 48;
 const SWAP_SIZE_BYTES = 512 * 1024 * 1024;
 /** How much of the disk stays in SQLite, which is far faster than R2. An object may have 10 GB. */
@@ -88,6 +94,15 @@ const DISK_CACHE_BYTES = 4 * 1024 ** 3;
 const CLADEFS_L1_CACHE_BYTES = 4 * 1024 * 1024;
 const MAX_WRITE_FILE_BYTES = 16 * 1024 * 1024;
 const DEFAULT_MAX_READ_BYTES = 1024 * 1024;
+/** A running kernel never lets the object sleep, so a machine that nobody uses has to stop. */
+const IDLE_STOP_MS = 10 * 60_000;
+/** What commands left running, such as a server: every program but init, its exec daemon and this. */
+const LIST_BACKGROUND_PROGRAMS = `for dir in /proc/[0-9]*; do
+  pid=\${dir#/proc/}
+  [ "$pid" = 1 ] || [ "$pid" = $$ ] && continue
+  IFS= read -r -d "" program < "$dir/cmdline" 2>/dev/null || continue
+  case "$program" in */kwexecd|kwexecd) ;; *) echo "$program" ;; esac
+done`;
 
 let cachedToolsKwsparse: unknown | null = null;
 async function createToolsDisk(): Promise<unknown> {
@@ -120,7 +135,7 @@ function normalizeWorkspacePath(rawPath: string, allowRoot = false): string {
     if (allowRoot) return normalized;
     throw new Error(`Workspace path must be a child of ${WORKSPACE_BASE_DIR}`);
   }
-  if (!normalized.startsWith(`${WORKSPACE_BASE_DIR}/`)) {
+  if (![WORKSPACE_BASE_DIR, WORKTREES_BASE_DIR].some((dir) => normalized.startsWith(`${dir}/`))) {
     throw new Error(`Workspace path must be inside ${WORKSPACE_BASE_DIR}: ${normalized}`);
   }
   return normalized;
@@ -155,6 +170,10 @@ export class LinuxVmDO extends DurableObject<LinuxVmEnv> {
   #bootPromise: Promise<BootedVmHandle> | null = null;
   #booted: BootedVmHandle | null = null;
   #destroying: Promise<void> | null = null;
+  #forking: Promise<void> | null = null;
+  #stopping: Promise<void> | null = null;
+  #uses = 0;
+  #idleTimer: ReturnType<typeof setTimeout> | undefined;
   #flushInFlight: Promise<void> | null = null;
   #flushAgain = false;
   readonly #piSignals = new Map<string, AbortSignal>();
@@ -219,8 +238,71 @@ export class LinuxVmDO extends DurableObject<LinuxVmEnv> {
     return template;
   }
 
+  /** Keeps the machine running for as long as `run` takes, and a while longer. */
+  async #use<T>(run: (handle: BootedVmHandle) => Promise<T>): Promise<T> {
+    this.#uses += 1;
+    clearTimeout(this.#idleTimer);
+    try {
+      return await run(await this.#ensureVm());
+    } finally {
+      this.#uses -= 1;
+      if (this.#uses === 0) this.#stopWhenIdle();
+    }
+  }
+
+  #stopWhenIdle(): void {
+    clearTimeout(this.#idleTimer);
+    this.#idleTimer = setTimeout(() => {
+      const handle = this.#booted;
+      if (!handle || this.#uses > 0) return;
+      if (this.#flushInFlight) return this.#stopWhenIdle();
+      this.#stopping = this.#stopIdle(handle)
+        .catch((error) => console.warn("[dockyard7-vm] Could not stop an idle machine:", error))
+        .finally(() => {
+          this.#stopping = null;
+          if (this.#booted && this.#uses === 0) this.#stopWhenIdle();
+        });
+      this.ctx.waitUntil(this.#stopping);
+    }, IDLE_STOP_MS);
+  }
+
+  async #stopIdle(handle: BootedVmHandle): Promise<void> {
+    const programs = await runCommand(handle.vm, "/bin/bash", ["-c", LIST_BACKGROUND_PROGRAMS], {
+      timeout: 15_000,
+    });
+    if (programs.exitCode !== 0 || programs.stdout.trim()) return;
+    await handle.vm.sync(10_000);
+    await handle.dataDisk.flushBacking();
+    if (this.#booted !== handle) return;
+    this.#booted = null;
+    this.#bootPromise = null;
+    await handle.vm.stop("idle");
+    await handle.backing?.close();
+  }
+
+  /**
+   * The object's storage. Once the object was reset, as after a deployment, every use of it throws.
+   * The guest would only see a broken disk and its commands hang, so the whole object ends instead.
+   */
+  #diskSql(): SqlStorageLike {
+    const sql = this.ctx.storage.sql as unknown as SqlStorageLike;
+    return {
+      exec: (query, ...bindings) => {
+        try {
+          return sql.exec(query, ...bindings);
+        } catch (error) {
+          if (/Durable Object (was )?reset|code was updated/i.test(String(error))) {
+            this.ctx.abort(String(error));
+          }
+          throw error;
+        }
+      },
+    } as SqlStorageLike;
+  }
+
   async #ensureVm(): Promise<BootedVmHandle> {
     await this.#destroying;
+    await this.#stopping;
     const epoch = this.#lifecycleEpoch;
     if (this.#booted && this.#booted.epoch === epoch) return this.#booted;
     if (this.#bootPromise) {
@@ -250,7 +332,7 @@ export class LinuxVmDO extends DurableObject<LinuxVmEnv> {
   }
 
   async #bootVm(epoch: number): Promise<BootedVmHandle> {
-    const rawSql = this.ctx.storage.sql as unknown as SqlStorageLike;
+    const rawSql = this.#diskSql();
     const masterKey = this.env.CLADEFS_MASTER_KEY?.trim() || "";
     let backing: CladefsCellStoreInstance | null = null;
     let cellId: string | null = null;
@@ -380,8 +462,11 @@ export class LinuxVmDO extends DurableObject<LinuxVmEnv> {
     this.ctx.waitUntil(runLoop);
   }
 
-  async runPi(cwd: string, turn: PiTurn): Promise<LinuxVmExecResult> {
-    const { vm } = await this.#ensureVm();
+  runPi(cwd: string, turn: PiTurn): Promise<LinuxVmExecResult> {
+    return this.#use(({ vm }) => this.#runPi(vm, cwd, turn));
+  }
+
+  async #runPi(vm: WorkerLinuxVmInstance, cwd: string, turn: PiTurn): Promise<LinuxVmExecResult> {
     const controller = new AbortController();
     void turn.cancelled().then(
       () => controller.abort(),
@@ -413,18 +498,19 @@ export class LinuxVmDO extends DurableObject<LinuxVmEnv> {
     args: ReadonlyArray<string> = [],
     opts?: LinuxVmExecOptions,
   ): Promise<LinuxVmExecResult> {
-    const handle = await this.#ensureVm();
     const { piRunId, githubToken, signal, ...options } = opts ?? {};
     const piSignal = piRunId ? this.#piSignals.get(piRunId) : undefined;
     if (piRunId && !piSignal) throw new Error("Pi process exited");
     const signals = [signal, piSignal].filter((s) => s !== undefined);
     if (githubToken) this.#githubTokens.add(githubToken);
     try {
-      return await this.#outgoingTcp.explainRefusals(() =>
-        runCommand(handle.vm, cmd, args, {
-          ...options,
-          ...(signals.length > 0 ? { signal: AbortSignal.any(signals) } : {}),
-        }),
+      return await this.#use(({ vm }) =>
+        this.#outgoingTcp.explainRefusals(() =>
+          runCommand(vm, cmd, args, {
+            ...options,
+            ...(signals.length > 0 ? { signal: AbortSignal.any(signals) } : {}),
+          }),
+        ),
       );
     } finally {
       if (githubToken) this.#githubTokens.delete(githubToken);
@@ -439,22 +525,21 @@ export class LinuxVmDO extends DurableObject<LinuxVmEnv> {
       throw new Error(`File exceeds maximum size of ${MAX_WRITE_FILE_BYTES} bytes.`);
     }
     const parentDir = absPath.slice(0, absPath.lastIndexOf("/")) || WORKSPACE_BASE_DIR;
-    const handle = await this.#ensureVm();
-    const res = await handle.vm.exec(
-      "/bin/bash",
-      ["-c", 'mkdir -p "$1" && cat > "$2"', "--", parentDir, absPath],
-      {
-        input: bytes,
-        timeout: 30_000,
-      },
-    );
+    const res = await this.#use(async ({ vm }) => {
+      const written = await vm.exec(
+        "/bin/bash",
+        ["-c", 'mkdir -p "$1" && cat > "$2"', "--", parentDir, absPath],
+        { input: bytes, timeout: 30_000 },
+      );
+      // Commit ext4 dirty pages into DO SQLite synchronously before acknowledging writeFile.
+      await vm.sync(3_000).catch(() => {});
+      return written;
+    });
     if ((res.exitCode ?? 1) !== 0) {
       throw new Error(
         res.stderr.trim() || `Failed to write ${absPath} (exit ${res.exitCode ?? 1})`,
       );
     }
-    // Commit ext4 dirty pages into DO SQLite synchronously before acknowledging writeFile.
-    await handle.vm.sync(3_000).catch(() => {});
     this.#scheduleBackgroundFlush(true);
   }
 
@@ -467,17 +552,18 @@ export class LinuxVmDO extends DurableObject<LinuxVmEnv> {
       Math.max(opts?.maxBytes ?? DEFAULT_MAX_READ_BYTES, 1),
       MAX_WRITE_FILE_BYTES,
     );
-    const handle = await this.#ensureVm();
-    const res = await handle.vm.exec(
-      "/bin/bash",
-      [
-        "-c",
-        'if [ -d "$1" ]; then exit 21; fi; if [ ! -e "$1" ]; then exit 2; fi; if [ ! -f "$1" ]; then exit 22; fi; size=$(wc -c < "$1" | tr -d "[:space:]"); printf "%s\\n" "$size"; head -c "$2" "$1" | base64',
-        "--",
-        absPath,
-        String(maxBytes),
-      ],
-      { timeout: 15_000 },
+    const res = await this.#use(({ vm }) =>
+      vm.exec(
+        "/bin/bash",
+        [
+          "-c",
+          'if [ -d "$1" ]; then exit 21; fi; if [ ! -e "$1" ]; then exit 2; fi; if [ ! -f "$1" ]; then exit 22; fi; size=$(wc -c < "$1" | tr -d "[:space:]"); printf "%s\\n" "$size"; head -c "$2" "$1" | base64',
+          "--",
+          absPath,
+          String(maxBytes),
+        ],
+        { timeout: 15_000 },
+      ),
     );
     if (res.exitCode === 2) {
       return { exists: false };
@@ -517,6 +603,44 @@ export class LinuxVmDO extends DurableObject<LinuxVmEnv> {
     };
   }
 
+  /**
+   * Gives this machine, which has no disk yet, a fork of the disk of the machine named `parent`.
+   * False if it has to start with a blank one, because disks are not in CladeFS here.
+   */
+  async forkFrom(parent: string): Promise<boolean> {
+    await this.#destroying;
+    if (!this.env.WORKSPACE_DISK || !this.env.CLADEFS_MASTER_KEY?.trim()) return false;
+    this.#forking ??= this.#forkFrom(parent, this.#lifecycleEpoch).finally(() => {
+      this.#forking = null;
+    });
+    await this.#forking;
+    return true;
+  }
+
+  async #forkFrom(parent: string, epoch: number): Promise<void> {
+    if (this.#readMeta("cladefs_cell_id")) return;
+    const cellId = generateRandomCladefsCellId();
+    const machines = (this.ctx.exports as unknown as LinuxVmExports).LinuxVmDO;
+    await machines.getByName(parent).forkDisk(cellId);
+    if (this.#lifecycleEpoch !== epoch) {
+      await deleteR2Prefix(this.env.WORKSPACE_DISK!, cladefsCellPrefix(cellId));
+      throw new Error("Linux VM was destroyed while its disk was forked.");
+    }
+    this.#writeMeta("cladefs_cell_id", cellId);
+  }
+
+  /** Forks the disk, with all files as they are now, to the new CladeFS cell `cellId`. */
+  async forkDisk(cellId: string): Promise<void> {
+    await this.#use(async ({ vm, dataDisk, backing }) => {
+      if (!backing) throw new Error("A disk that is not in CladeFS cannot be forked.");
+      await vm.sync(10_000);
+      await dataDisk.cut(async () => {
+        const version = await backing.makeVersion();
+        await backing.forkVersion(version.id, cellId);
+      });
+    });
+  }
+
   async destroy(): Promise<void> {
     this.#destroying ??= this.#destroy().finally(() => {
       this.#destroying = null;
@@ -528,6 +652,8 @@ export class LinuxVmDO extends DurableObject<LinuxVmEnv> {
     // Fence any concurrent boot or background flush before tearing down storage or R2 state.
     this.#lifecycleEpoch += 1;
     this.#flushAgain = false;
+    clearTimeout(this.#idleTimer);
+    await this.#stopping;
 
     const existingCellId = this.#booted?.cellId ?? this.#readMeta("cladefs_cell_id");
     const inFlightFlush = this.#flushInFlight;
