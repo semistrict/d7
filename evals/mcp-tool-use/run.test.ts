@@ -949,6 +949,19 @@ it("leaves cases Claude Code cannot replay out of its runs", () => {
   const world = (value: Record<string, unknown>) =>
     claudeCodeGap(testCase({ setup: { role: "top", world: value } }));
   assert.isUndefined(claudeCodeGap(testCase({})));
+  assert.isUndefined(
+    claudeCodeGap(
+      testCase({
+        setup: {
+          role: "top",
+          workstreams: [
+            { workstreamId: "ws_1", title: "Checkout", goal: "Fix checkout reliability" },
+          ],
+          world: { files: { "src/a.ts": "" } },
+        },
+      }),
+    ),
+  );
   assert.isDefined(claudeCodeGap(childCase));
   assert.isDefined(world({ branch: "fix/a" }));
   // The files are really written, so none may land outside the throwaway project.

@@ -19,6 +19,8 @@ describe("buildWorkstreamContext", () => {
   it("tells a thread the goal, the other threads, and the open tasks without any notes", () => {
     const { guidance, roster } = build();
     expect(guidance.text).toContain("Goal: Ship the new login.");
+    expect(guidance.text).toContain("d7_transact");
+    expect(guidance.text).toContain("addItem");
     expect(roster.text).toContain("- API (thread api, branch api, working)");
     expect(roster.text).toContain("- Add tests (task wsi_1, todo)");
     expect(JSON.stringify(build({}, false))).not.toContain("API");
