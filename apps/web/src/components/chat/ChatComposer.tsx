@@ -222,6 +222,10 @@ import {
   type VoiceInputPersistentDraft,
 } from "../../speech/useEnvironmentSpeechInput";
 import {
+  getBrowserVoiceSession,
+  useVoiceInputSessionSnapshot,
+} from "../../speech/voiceInputSession";
+import {
   ComposerDictationLevelPill,
   ComposerSpeechControls,
   ComposerSpeechNotice,
@@ -1528,14 +1532,19 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const [composerMenuAnchor, setComposerMenuAnchor] = useState<HTMLDivElement | null>(null);
   const [hasWrappedPrompt, observeWrappedPrompt] = useComposerMultilinePrompt();
   const hasMultilinePrompt = prompt.includes("\n") || hasWrappedPrompt;
-  // A pending question stays expanded: its card moves into the banner dock,
-  // so collapsing would leave the surface empty and squashed beneath it.
+  const activeVoiceSnapshot = useVoiceInputSessionSnapshot(getBrowserVoiceSession());
+  const isVoiceActiveForComposer =
+    activeVoiceSnapshot.ownerKey === (questionAttachmentTarget ?? composerDraftTargetKey) &&
+    activeVoiceSnapshot.state.phase !== "idle";
+  // A pending question or active dictation stays expanded: collapsing would duplicate
+  // the collapsed Send/Stop row above the dictation footer and hide live streamed text.
   const isComposerCollapsedMobile =
     isMobileViewport &&
     keys.length === 0 &&
     !forceExpandedOnMobile &&
     !isComposerFocused &&
     !hasMultilinePrompt &&
+    !isVoiceActiveForComposer &&
     pendingUserInputs.length === 0;
 
   const composerEditorRef = useRef<ComposerPromptEditorHandle>(null);
@@ -2682,11 +2691,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   );
   const startSetupRecording = useStableCallback(() => void speechInput.setup.startRecording());
   // Another draft's recording dims this mic in place, so the footer keeps its width.
-  const showMic =
-    speechInput.available ||
-    speechInput.canRecordAudio ||
-    speechDownload ||
-    speechInput.busyElsewhere;
+  const showMic = speechInput.available || speechDownload || speechInput.busyElsewhere;
   const speechControls =
     showMic || speechInput.state.phase === "error" ? (
       <>
@@ -2695,11 +2700,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           download={speechDownload}
           disabled={
             dictationDisabled ||
-            (!speechInput.available &&
-              !speechInput.canRecordAudio &&
-              speechInput.state.errorAction !== "settings")
+            (!speechInput.available && speechInput.state.errorAction !== "settings")
           }
-          onStart={() => void speechInput.start(speechInput.rawAudio ? "audio" : "transcribe")}
+          onStart={() => void speechInput.start("transcribe")}
           onCancel={() => speechInput.cancel()}
           onCancelDownload={() => void speechInput.setup.cancelDownload()}
           onSkipPostProcessing={() => speechInput.skipPostProcessing()}
@@ -2710,12 +2713,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
             download={speechDownload}
             state={speechInput.state}
             shortcutLabel={dictationShortcutLabel}
-            rawAudio={speechInput.rawAudio}
-            canTranscribe={speechInput.available}
-            canRecordAudio={speechInput.canRecordAudio}
             disabled={micDisabled || speechInput.busyElsewhere}
             onStart={() => void speechInput.start("transcribe")}
-            onStartAudio={() => void speechInput.start("audio")}
             onPrewarm={speechInput.prewarm}
             onStop={() => void speechInput.stop()}
             onCancel={() => speechInput.cancel()}
@@ -5714,8 +5713,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
             />
 
             {isComposerCollapsedMobile &&
-            speechInput.state.phase === "idle" &&
-            // A model download reports in this footer, and its failure opens the setup dialog from it.
             speechDownload === null &&
             !speechInput.setup.open ? null : (
               <div
@@ -5729,7 +5726,17 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     "hidden sm:flex",
                 )}
               >
-                {composerAttachButton ? <div className="me-2">{composerAttachButton}</div> : null}
+                {isMobileViewport && speechInput.state.phase === "recording" ? (
+                  <div className="flex min-w-0 items-center gap-2 ps-2 text-xs font-medium text-muted-foreground">
+                    <span
+                      aria-hidden="true"
+                      className="size-2 shrink-0 rounded-full bg-destructive animate-pulse"
+                    />
+                    <span className="truncate">{gt`Listening…`}</span>
+                  </div>
+                ) : composerAttachButton ? (
+                  <div className="me-2">{composerAttachButton}</div>
+                ) : null}
                 {keys.length > 0 ? (
                   <Button
                     type="button"
@@ -5750,14 +5757,18 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                   }
                   className="relative flex min-w-0 flex-1 flex-nowrap items-center justify-end gap-2"
                 >
-                  <div
-                    ref={attachExpandedComposerControls}
-                    data-chat-composer-controls="footer"
-                    data-chat-composer-footer-controls="true"
-                    className={cn("relative flex min-w-0 flex-1 items-center justify-end gap-0.5")}
-                  >
-                    {composerControls}
-                  </div>
+                  {!(isMobileViewport && speechInput.state.phase === "recording") ? (
+                    <div
+                      ref={attachExpandedComposerControls}
+                      data-chat-composer-controls="footer"
+                      data-chat-composer-footer-controls="true"
+                      className={cn(
+                        "relative flex min-w-0 flex-1 items-center justify-end gap-0.5",
+                      )}
+                    >
+                      {composerControls}
+                    </div>
+                  ) : null}
                   <ComposerFooterPrimaryActions
                     // Stop state belongs to one thread; the composer stays mounted across threads.
                     key={`${environmentId}:${activeThreadId ?? "new"}`}

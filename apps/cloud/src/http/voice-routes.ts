@@ -2,23 +2,36 @@ import {
   DOCKYARD_VOICE_MAX_AUDIO_BYTES,
   DOCKYARD_VOICE_OPENAI_MODEL,
   DOCKYARD_VOICE_OPENAI_URL,
+  DOCKYARD_VOICE_REALTIME_CLIENT_SECRETS_URL,
+  DOCKYARD_VOICE_REALTIME_MODEL,
+  DOCKYARD_VOICE_REALTIME_SAMPLE_RATE,
+  DOCKYARD_VOICE_SESSION_PATH,
   DOCKYARD_VOICE_STATUS_PATH,
   DOCKYARD_VOICE_TRANSCRIBE_PATH,
+  DockyardVoiceSessionRequest,
   type DockyardVoiceErrorReason,
+  buildOpenAiRealtimeTranscriptionSessionBody,
   buildOpenAiTranscriptionFormData,
   dockyardVoiceFailureReason,
+  readOpenAiRealtimeClientSecret,
   readOpenAiTranscriptionText,
 } from "@t3tools/shared/dockyardVoice";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 
 import type { AppEnv } from "../env.ts";
+import { sha256Hex } from "../lib/crypto.ts";
 import { emitLog } from "../lib/observability.ts";
 import type { CloudSession } from "../lib/session.ts";
 
 const OPENAI_TRANSCRIBE_TIMEOUT_MS = 90_000;
+const OPENAI_SESSION_TIMEOUT_MS = 20_000;
 const ALLOWED_SESSION_METHODS: ReadonlySet<CloudSession["sessionMethod"]> = new Set([
   "browser-session-cookie",
   "machine-proxy",
 ]);
+
+const decodeSessionRequest = Schema.decodeUnknownOption(DockyardVoiceSessionRequest);
 
 const json = (data: unknown, status = 200) =>
   Response.json(data, { status, headers: { "Cache-Control": "no-store" } });
@@ -46,7 +59,11 @@ export async function handleVoiceRoutes(
   session: CloudSession,
 ): Promise<Response | null> {
   const { pathname } = new URL(request.url);
-  if (pathname !== DOCKYARD_VOICE_STATUS_PATH && pathname !== DOCKYARD_VOICE_TRANSCRIBE_PATH) {
+  if (
+    pathname !== DOCKYARD_VOICE_STATUS_PATH &&
+    pathname !== DOCKYARD_VOICE_TRANSCRIBE_PATH &&
+    pathname !== DOCKYARD_VOICE_SESSION_PATH
+  ) {
     return null;
   }
 
@@ -63,6 +80,65 @@ export async function handleVoiceRoutes(
 
   if (request.method !== "POST") return json({ error: "Method not allowed." }, 405);
   if (!key) return failed("missing-key", 503);
+
+  const who = { userId: session.userId, orgId: session.orgId, caller: session.sessionMethod };
+
+  if (pathname === DOCKYARD_VOICE_SESSION_PATH) {
+    const rawBody: unknown = await request.json().catch(() => ({}));
+    const input = Option.getOrElse(decodeSessionRequest(rawBody), () => ({}));
+    const safetyIdentifier = await sha256Hex(`${env.SESSION_SECRET}|voice|${session.userId}`);
+    const body = buildOpenAiRealtimeTranscriptionSessionBody(input);
+
+    let status = 0;
+    let responseText = "";
+    try {
+      const response = await fetch(DOCKYARD_VOICE_REALTIME_CLIENT_SECRETS_URL, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${key}`,
+          "Content-Type": "application/json",
+          "OpenAI-Safety-Identifier": safetyIdentifier,
+        },
+        body: JSON.stringify(body),
+        redirect: "manual",
+        signal: AbortSignal.timeout(OPENAI_SESSION_TIMEOUT_MS),
+      });
+      status = response.status;
+      responseText = await response.text();
+    } catch (error) {
+      emitLog("error", "dockyard.voice.sessionFailed", {
+        ...who,
+        status: 0,
+        reason: "unavailable",
+        detail: String(error).slice(0, 600),
+      });
+      return failed("unavailable", 502);
+    }
+
+    const minted =
+      status >= 200 && status < 300 ? readOpenAiRealtimeClientSecret(responseText) : null;
+    if (minted === null) {
+      const reason = dockyardVoiceFailureReason(status);
+      emitLog("error", "dockyard.voice.sessionFailed", {
+        ...who,
+        status,
+        reason,
+        detail: responseText.replaceAll(key, "[redacted]").slice(0, 600),
+      });
+      return failed(reason, 502);
+    }
+
+    emitLog("info", "dockyard.voice.session", {
+      ...who,
+      model: DOCKYARD_VOICE_REALTIME_MODEL,
+    });
+    return json({
+      clientSecret: minted.clientSecret,
+      ...(minted.expiresAt !== undefined ? { expiresAt: minted.expiresAt } : {}),
+      model: DOCKYARD_VOICE_REALTIME_MODEL,
+      sampleRate: DOCKYARD_VOICE_REALTIME_SAMPLE_RATE,
+    });
+  }
 
   const contentLengthHeader = request.headers.get("Content-Length");
   if (contentLengthHeader !== null) {
@@ -110,7 +186,6 @@ export async function handleVoiceRoutes(
   if (audioBlob.size <= 0) return failed("invalid-audio", 400);
   if (audioBlob.size > DOCKYARD_VOICE_MAX_AUDIO_BYTES) return failed("too-large", 413);
 
-  const who = { userId: session.userId, orgId: session.orgId, caller: session.sessionMethod };
   const upstreamForm = buildOpenAiTranscriptionFormData({
     file: audioBlob,
     filename,

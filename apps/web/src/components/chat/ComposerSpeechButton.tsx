@@ -1,7 +1,7 @@
 import type { VoiceInputState } from "@t3tools/client-runtime/voice-input";
 import { speechModelDownloadPercent } from "@t3tools/shared/speech";
 import { mSource, msg, useGT, useMessages } from "gt-react";
-import { AudioLinesIcon, MicIcon, XIcon } from "lucide-react";
+import { CheckIcon, MicIcon, XIcon } from "lucide-react";
 import { useEffect, useEffectEvent, type PointerEvent } from "react";
 
 import { VoiceInputErrorPill } from "./VoiceInputErrorPill";
@@ -60,29 +60,9 @@ export function resolveSpeechPresentation(
   }
 }
 
-/** The recording-stop square, the same shape as the composer's Interrupt glyph. */
-export function StopGlyph() {
-  return (
-    <svg
-      width="12"
-      height="12"
-      viewBox="0 0 12 12"
-      fill="currentColor"
-      aria-hidden="true"
-      className="size-3 text-destructive"
-    >
-      <rect x="2" y="2" width="8" height="8" rx="1.5" />
-    </svg>
-  );
-}
-
 type SpeechControlsProps = {
   state: VoiceInputState;
   rawAudio?: boolean | undefined;
-  /** False when cloud transcription is unavailable but raw audio recording can still run. */
-  canTranscribe?: boolean | undefined;
-  /** True when the active model supports direct raw audio attachments. */
-  canRecordAudio?: boolean | undefined;
   shortcutLabel?: string | null | undefined;
   disabled?: boolean | undefined;
   /** Compact matches the `xs` buttons beside text-field editors. */
@@ -96,8 +76,8 @@ type SpeechControlsProps = {
   /** A first-use model download in progress: the mic waits as a spinner until it ends. */
   download?: DownloadProgress | undefined;
   onStart(): void;
-  onStartAudio?: (() => void) | undefined;
   onStop(): void;
+  onCancel?: (() => void) | undefined;
   /** Called when the pointer or focus reaches the idle mic, so the model loads before a press. */
   onPrewarm?: (() => void) | undefined;
 };
@@ -139,88 +119,85 @@ function ComposerSpeechButton(props: SpeechControlsProps) {
     else if (idle && !props.disabled) props.onStart();
   };
 
-  const canTranscribe = props.canTranscribe !== false;
-  const showDirectAudio = Boolean(idle && props.canRecordAudio && props.onStartAudio);
   const buttonSize =
     props.size === "compact" ? "icon-xs" : props.floatingStatus ? "icon-pill" : "icon-sm";
 
-  if (!canTranscribe && showDirectAudio) {
+  if (recording) {
     return (
-      <SharedTooltipTrigger
-        render={
-          <Button
-            type="button"
-            size={buttonSize}
-            variant="ghost"
-            aria-label={gt`Record audio`}
-            disabled={props.disabled}
-            onPointerDown={keepFocus}
-            onClick={() => {
-              if (!props.disabled) props.onStartAudio?.();
-            }}
-            className="shrink-0"
-          />
-        }
-        label={gt`Record audio for model`}
-      >
-        <AudioLinesIcon />
-      </SharedTooltipTrigger>
-    );
-  }
-
-  return (
-    <>
-      {showDirectAudio ? (
+      <div className="flex shrink-0 items-center gap-1">
+        {props.onCancel ? (
+          <SharedTooltipTrigger
+            render={
+              <Button
+                type="button"
+                size={buttonSize}
+                variant="ghost-muted"
+                aria-label={gt`Cancel voice input`}
+                onPointerDown={keepFocus}
+                onClick={props.onCancel}
+                className="shrink-0"
+              />
+            }
+            label={gt`Cancel (Esc)`}
+          >
+            <XIcon />
+          </SharedTooltipTrigger>
+        ) : null}
         <SharedTooltipTrigger
           render={
             <Button
               type="button"
               size={buttonSize}
-              variant="ghost"
-              aria-label={gt`Record audio`}
-              disabled={props.disabled}
+              variant="secondary"
+              aria-label={label}
               onPointerDown={keepFocus}
-              onClick={() => {
-                if (!props.disabled) props.onStartAudio?.();
-              }}
+              onClick={onClick}
               className="shrink-0"
             />
           }
-          label={gt`Record audio for model`}
+          label={
+            <>
+              <div>
+                {gt`Finish dictating`}
+                {showsShortcut ? ` (${props.shortcutLabel})` : ""}
+              </div>
+              <div>{gt`Esc discards the recording`}</div>
+            </>
+          }
         >
-          <AudioLinesIcon />
+          <CheckIcon className="size-4" />
         </SharedTooltipTrigger>
-      ) : null}
-      <SharedTooltipTrigger
-        render={
-          <Button
-            type="button"
-            size={buttonSize}
-            variant={recording ? "secondary" : "ghost"}
-            aria-label={label}
-            aria-busy={!idle && !recording ? true : undefined}
-            aria-disabled={!idle && !recording ? true : undefined}
-            disabled={idle && props.disabled}
-            onPointerDown={keepFocus}
-            onPointerEnter={idle ? props.onPrewarm : undefined}
-            onFocus={idle ? props.onPrewarm : undefined}
-            onClick={onClick}
-            className="shrink-0"
-          />
-        }
-        label={
-          <>
-            <div>
-              {label}
-              {showsShortcut ? ` (${props.shortcutLabel})` : ""}
-            </div>
-            {recording ? <div>{gt`Esc discards the recording`}</div> : null}
-          </>
-        }
-      >
-        {idle ? <MicIcon /> : recording ? <StopGlyph /> : <Spinner aria-hidden size="sm" />}
-      </SharedTooltipTrigger>
-    </>
+      </div>
+    );
+  }
+
+  return (
+    <SharedTooltipTrigger
+      render={
+        <Button
+          type="button"
+          size={buttonSize}
+          variant="ghost"
+          aria-label={label}
+          aria-busy={!idle ? true : undefined}
+          aria-disabled={!idle ? true : undefined}
+          disabled={idle && props.disabled}
+          onPointerDown={keepFocus}
+          onPointerEnter={idle ? props.onPrewarm : undefined}
+          onFocus={idle ? props.onPrewarm : undefined}
+          onClick={onClick}
+          className="shrink-0"
+        />
+      }
+      label={
+        <div>
+          {label}
+          {showsShortcut ? ` (${props.shortcutLabel})` : ""}
+        </div>
+      }
+    >
+      {idle ? <MicIcon /> : <Spinner aria-hidden size="sm" />}
+    </SharedTooltipTrigger>
   );
 }
 
@@ -352,11 +329,19 @@ export function ComposerDictationLevelPill(props: { ownerKey: string; live: bool
     <div
       className={cn(
         VOICE_LEVEL_PILL_SURFACE,
-        "flex h-8 items-center rounded-full px-0.75",
+        "flex h-8 items-center gap-2 rounded-full px-2.5",
         // Rises into place from the composer below it.
         "origin-bottom transition-[opacity,translate,scale] duration-260 ease-out starting:translate-y-[3px] starting:scale-94 starting:opacity-0 motion-reduce:transition-none",
       )}
     >
+      {props.live ? (
+        <span
+          aria-hidden="true"
+          className="size-2 shrink-0 rounded-full bg-destructive animate-pulse"
+        />
+      ) : (
+        <Spinner aria-hidden size="xs" tone="muted" className="shrink-0" />
+      )}
       <ComposerDictationLevel size="pill" ownerKey={props.ownerKey} live={props.live} />
     </div>
   );

@@ -297,25 +297,18 @@ export function ComposerDictationButton(props: {
   readonly statusLabel: string | null;
   readonly rawAudio?: boolean;
   readonly isAvailable: boolean;
-  /** False when cloud dictation is unavailable while raw audio recording can still run. */
-  readonly canTranscribe?: boolean;
-  /** True when the active model supports per-message direct raw audio attachments. */
-  readonly canRecordAudio?: boolean;
   readonly disabled?: boolean;
   readonly onStart: () => void;
-  readonly onStartAudio?: () => void;
   readonly onStop: () => void;
   readonly onCancel: () => void;
 }) {
   const gt = useGT();
   const navigation = useNavigation();
   const phase = props.state.phase;
-  const canTranscribe = props.canTranscribe ?? props.isAvailable;
-  const canRecordAudio = Boolean(props.canRecordAudio && props.onStartAudio);
   const busy = phase === "preparing" || phase === "transcribing" || phase === "post-processing";
   const recording = phase === "recording";
 
-  if (!canTranscribe && !canRecordAudio && !busy && !recording) {
+  if (!props.isAvailable && !busy && !recording) {
     if (phase !== "error" || props.state.errorCode === "no-speech") return null;
     const closeInspectorSheet = use(InspectorSheetContext);
     const openVoice = () => navigation.navigate("SettingsVoice");
@@ -330,63 +323,58 @@ export function ComposerDictationButton(props: {
   }
 
   const openSettings = phase === "error" && props.state.errorAction === "settings";
-  const idle = !busy && !recording;
-  const showDirectAudioButton = idle && canRecordAudio && !openSettings;
 
-  if (!canTranscribe && showDirectAudioButton) {
+  if (recording && Platform.OS === "web") {
     return (
-      <VoiceActionButton
-        size={props.size}
-        accessibilityLabel={gt`Record audio`}
-        disabled={props.disabled}
-        icon="waveform"
-        variant="ghost"
-        onPress={() => props.onStartAudio?.()}
-      />
+      <View className="flex-row items-center">
+        <VoiceActionButton
+          size={props.size}
+          accessibilityLabel={gt`Cancel dictation`}
+          icon="xmark"
+          variant="ghost"
+          onPress={props.onCancel}
+        />
+        <VoiceActionButton
+          size={props.size}
+          accessibilityLabel={gt`Stop voice input`}
+          icon="checkmark"
+          variant="secondary"
+          onCancel={props.onCancel}
+          onPress={props.onStop}
+        />
+      </View>
     );
   }
 
   return (
-    <>
-      {showDirectAudioButton ? (
-        <VoiceActionButton
-          size={props.size}
-          accessibilityLabel={gt`Record audio`}
-          disabled={props.disabled}
-          icon="waveform"
-          variant="ghost"
-          onPress={() => props.onStartAudio?.()}
-        />
-      ) : null}
-      <VoiceActionButton
-        size={props.size}
-        accessibilityLabel={
-          busy
-            ? (props.statusLabel ?? gt`Preparing voice input`)
-            : recording
-              ? gt`Stop voice input`
-              : openSettings
-                ? gt`Open microphone settings`
-                : props.rawAudio
-                  ? gt`Raw audio`
-                  : gt`Start dictation`
-        }
-        disabled={busy || (!recording && props.disabled)}
-        icon={recording ? "stop.fill" : "mic"}
-        variant={recording ? "secondary" : "ghost"}
-        loading={busy}
-        onCancel={busy || recording ? props.onCancel : undefined}
-        onPress={
-          recording
-            ? props.onStop
+    <VoiceActionButton
+      size={props.size}
+      accessibilityLabel={
+        busy
+          ? (props.statusLabel ?? gt`Preparing voice input`)
+          : recording
+            ? gt`Stop voice input`
             : openSettings
-              ? () => {
-                  props.onCancel();
-                  void Linking.openSettings();
-                }
-              : props.onStart
-        }
-      />
-    </>
+              ? gt`Open microphone settings`
+              : props.rawAudio
+                ? gt`Raw audio`
+                : gt`Start dictation`
+      }
+      disabled={busy || (!recording && props.disabled)}
+      icon={recording ? "stop.fill" : "mic"}
+      variant={recording ? "secondary" : "ghost"}
+      loading={busy}
+      onCancel={busy || recording ? props.onCancel : undefined}
+      onPress={
+        recording
+          ? props.onStop
+          : openSettings
+            ? () => {
+                props.onCancel();
+                void Linking.openSettings();
+              }
+            : props.onStart
+      }
+    />
   );
 }

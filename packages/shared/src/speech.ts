@@ -233,8 +233,11 @@ const WAV_TAG_FMT = 0x666d7420;
 const WAV_TAG_DATA = 0x64617461;
 
 /** Encodes the recorder's 16 kHz mono samples as PCM16 WAV. */
-export function encodeSpeechWav(samples: Float32Array | { readonly s16le: Uint8Array }) {
+export function encodeSpeechWav(
+  samples: Float32Array | { readonly s16le: Uint8Array; readonly sampleRate?: number },
+) {
   const pcm = samples instanceof Float32Array ? encodeSpeechPcm16(samples) : samples.s16le;
+  const sampleRate = samples instanceof Float32Array ? 16_000 : (samples.sampleRate ?? 16_000);
   const buffer = new ArrayBuffer(44 + pcm.byteLength);
   const view = new DataView(buffer);
   view.setUint32(0, WAV_TAG_RIFF, false);
@@ -244,12 +247,12 @@ export function encodeSpeechWav(samples: Float32Array | { readonly s16le: Uint8A
   view.setUint32(16, 16, true);
   view.setUint16(20, 1, true);
   view.setUint16(22, 1, true);
-  view.setUint32(24, 16_000, true);
-  view.setUint32(28, 32_000, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true);
   view.setUint16(32, 2, true);
   view.setUint16(34, 16, true);
   view.setUint32(36, WAV_TAG_DATA, false);
-  view.setUint32(40, buffer.byteLength - 44, true);
+  view.setUint32(40, pcm.byteLength, true);
   new Uint8Array(buffer, 44).set(pcm);
   return new Uint8Array(buffer);
 }

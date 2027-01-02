@@ -2,6 +2,10 @@ import {
   DOCKYARD_VOICE_MAX_AUDIO_BYTES,
   DOCKYARD_VOICE_OPENAI_MODEL,
   DOCKYARD_VOICE_OPENAI_URL,
+  DOCKYARD_VOICE_REALTIME_CLIENT_SECRETS_URL,
+  DOCKYARD_VOICE_REALTIME_MODEL,
+  DOCKYARD_VOICE_REALTIME_SAMPLE_RATE,
+  DOCKYARD_VOICE_SESSION_PATH,
   DOCKYARD_VOICE_STATUS_PATH,
   DOCKYARD_VOICE_TRANSCRIBE_PATH,
 } from "@t3tools/shared/dockyardVoice";
@@ -155,6 +159,92 @@ it("never leaks the OpenAI key on upstream failure and reports missing-key clean
   expect(refused.text).not.toContain(KEY);
 
   const absent = await callVoice({ body: wavFormData(), key: "" });
+  expect({ status: absent.status, reason: JSON.parse(absent.text).reason }).toEqual({
+    status: 503,
+    reason: "missing-key",
+  });
+});
+
+it("mints a transcription-only realtime client secret for browser and machine callers", async () => {
+  const openAi = openAiAnswers(() =>
+    Response.json({
+      value: "ek_live_secret_123",
+      expires_at: 1_900_000_000,
+    }),
+  );
+
+  const browserRes = await callVoice({
+    path: DOCKYARD_VOICE_SESSION_PATH,
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      language: "en",
+      keywords: ["Dockyard", "T3 Code", "bad<tag>"],
+    }),
+    by: "browser-session-cookie",
+  });
+  expect({ status: browserRes.status, body: JSON.parse(browserRes.text) }).toEqual({
+    status: 200,
+    body: {
+      clientSecret: "ek_live_secret_123",
+      expiresAt: 1_900_000_000,
+      model: DOCKYARD_VOICE_REALTIME_MODEL,
+      sampleRate: DOCKYARD_VOICE_REALTIME_SAMPLE_RATE,
+    },
+  });
+
+  const [url, init] = openAi.mock.calls[0]!;
+  expect(url).toBe(DOCKYARD_VOICE_REALTIME_CLIENT_SECRETS_URL);
+  const headers = new Headers(init!.headers);
+  expect(headers.get("Authorization")).toBe(`Bearer ${KEY}`);
+  expect(headers.get("OpenAI-Safety-Identifier")).toMatch(/^[0-9a-f]{64}$/);
+  expect(JSON.parse(String(init!.body))).toEqual({
+    expires_after: { anchor: "created_at", seconds: 120 },
+    session: {
+      type: "transcription",
+      audio: {
+        input: {
+          format: { type: "audio/pcm", rate: DOCKYARD_VOICE_REALTIME_SAMPLE_RATE },
+          transcription: {
+            model: DOCKYARD_VOICE_REALTIME_MODEL,
+            languages: [{ code: "en" }],
+            keywords: ["Dockyard", "T3 Code"],
+          },
+          turn_detection: null,
+        },
+      },
+    },
+  });
+
+  const machineRes = await callVoice({
+    path: DOCKYARD_VOICE_SESSION_PATH,
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: "{}",
+    by: "machine-proxy",
+  });
+  expect(machineRes.status).toBe(200);
+});
+
+it("redacts the OpenAI key and handles missing key on realtime session minting", async () => {
+  openAiAnswers(() => new Response(`Invalid key ${KEY}`, { status: 401 }));
+  const refused = await callVoice({
+    path: DOCKYARD_VOICE_SESSION_PATH,
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: "{}",
+  });
+  expect(refused.status).toBe(502);
+  expect(JSON.parse(refused.text).reason).toBe("rejected-key");
+  expect(refused.text).not.toContain(KEY);
+
+  const absent = await callVoice({
+    path: DOCKYARD_VOICE_SESSION_PATH,
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: "{}",
+    key: "",
+  });
   expect({ status: absent.status, reason: JSON.parse(absent.text).reason }).toEqual({
     status: 503,
     reason: "missing-key",
