@@ -2,7 +2,6 @@ import type { DeliveryPolicy } from "@t3tools/contracts/dockyardProtocol";
 import { BouncerError, verifyWorkloadToken } from "@bouncer/client";
 import type { OrgRecord } from "../durable-objects/org-registry-do.ts";
 import { orgRegistryStub, orgStub, userProfileStub, type AppEnv } from "../env.ts";
-import { renderLinkApproval } from "../lib/link-approval.tsx";
 import { randomToken, sha256Hex } from "../lib/crypto.ts";
 import { buildOrgOrigin, type ParsedRequestOrgHost } from "../lib/org-host.ts";
 import { readSessionFromRequest } from "../lib/session.ts";
@@ -135,6 +134,7 @@ async function approval(
   action.searchParams.set("org", session.orgId);
   action.searchParams.set("user", session.userId);
   action.searchParams.set("action", info.status === "active" ? "disconnect" : "approve");
+  const { renderLinkApproval } = await import("../lib/link-approval.tsx");
   const rendered = renderLinkApproval({
     source: info.source,
     sourceName: info.sourceName,

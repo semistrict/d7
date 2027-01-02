@@ -23,7 +23,6 @@ import {
   DOCKYARD_WATCH_HOLD_HEADER,
   THREAD_TOOLS_VERSION,
 } from "@t3tools/contracts/dockyardProtocol";
-import { callThreadTool, legacyCatalog, transactTool } from "../transact/tools.ts";
 import type { ProjectIconOverride } from "@t3tools/contracts/project";
 import { normalizeProjectFaviconDataUrl } from "@t3tools/shared/projectFavicon";
 import { orgStub, type AppEnv } from "../env.ts";
@@ -249,6 +248,7 @@ export async function handleDockyardMultiplayerRoutes(
 
   if (pathname === DOCKYARD_THREAD_TOOLS_PATH) {
     if (!machine) return json({ error: "A linked machine is required." }, 403);
+    const { callThreadTool, legacyCatalog, transactTool } = await import("../transact/tools.ts");
     if (method === "GET") {
       return json({
         tools:

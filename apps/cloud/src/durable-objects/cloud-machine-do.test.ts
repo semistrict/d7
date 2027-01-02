@@ -126,10 +126,12 @@ describe("CloudMachineDO", () => {
     vi.restoreAllMocks();
   });
 
-  it("enforces DPoP relay auth, single-use bootstrap exchange, JTI replay defense, and runs all 192 statev2.sqlite migrations", async () => {
+  it("initializes the Worker entry before discovery, enforces relay auth and runs the server migrations", async () => {
+    const { CloudMachineDO: Entry } = await import("./cloud-machine-entry.ts");
     const ctx = createDurableObjectState();
     const env = makeTestEnv();
-    const machine = new CloudMachineDO(ctx, env);
+    const machine = new Entry(ctx, env);
+    await ctx.ready();
     const baseUrl = "https://m-c0d000000000000000000000000000000000000000000001.d7.example";
 
     // Unenrolled rejects everything with 404.
