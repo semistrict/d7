@@ -881,6 +881,63 @@ describe("Unified T3 Connect relay and machine HTTP tunnel for peer connections"
       vi.useRealTimers();
     }
   });
+
+  it("returns 504 on a stalled request body deadline without forwarding to the host after settlement", async () => {
+    vi.useFakeTimers();
+    try {
+      const targetDo = new MachineDO(createDurableObjectState(), {
+        BASE_DOMAIN: "d7.semistrict.com",
+      } as unknown as AppEnv);
+      targetDo.enroll("gh:1");
+      const targetSocket = await upgradeSocket(() =>
+        targetDo.fetch(
+          new Request("https://host.internal/?id=env-box&label=Box&peerAccess=full-access", {
+            headers: { Upgrade: "websocket" },
+          }),
+        ),
+      );
+
+      const sentOps: Array<string> = [];
+      const originalSend = targetSocket.send.bind(targetSocket);
+      targetSocket.send = (data: string | ArrayBuffer) => {
+        originalSend(data);
+        const raw = typeof data === "string" ? data : new TextDecoder().decode(data);
+        const [op] = JSON.parse(raw) as [string];
+        sentOps.push(op);
+      };
+
+      let streamCancelled = false;
+      const stalledBody = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('{"partial":true}'));
+        },
+        cancel() {
+          streamCancelled = true;
+        },
+      });
+      const init: RequestInit & { duplex: "half" } = {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: "DPoP tok",
+          DPoP: "proof",
+        },
+        body: stalledBody,
+        duplex: "half",
+      };
+      const pendingRes = targetDo.fetch(
+        new Request("https://m-box.d7.semistrict.com/api/links/thread/tail", init),
+      );
+
+      await vi.advanceTimersByTimeAsync(31_000);
+      const res = await pendingRes;
+      expect(res.status).toBe(504);
+      expect(streamCancelled).toBe(true);
+      expect(sentOps).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe("D7 Cloud automatic environment registration and relay directory", () => {

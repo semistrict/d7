@@ -1561,17 +1561,55 @@ export class MachineDO extends DurableObject<AppEnv> {
     if (!ws || this.pending.size >= 128) return { status: 503 };
     if (input.signal?.aborted) return { status: 499 };
     const id = randomToken();
+    let settled = false;
+    let sentToHost = false;
+    let activeReader: ReadableStreamDefaultReader<Uint8Array> | null = null;
     const cancelHost = () => {
+      if (!sentToHost) return;
       try {
         this.host?.send(JSON.stringify(["http-cancel", id]));
       } catch {
         // Host socket may already be closed.
       }
     };
+
+    const replyPromise = new Promise<Reply>((resolve) => {
+      const finish = (value: Reply) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        input.signal?.removeEventListener("abort", onAbort);
+        this.pending.delete(id);
+        const readerToCancel = activeReader;
+        activeReader = null;
+        if (readerToCancel) {
+          void readerToCancel.cancel().catch(() => {});
+        }
+        resolve(value);
+      };
+      const onAbort = () => {
+        cancelHost();
+        finish({ status: 499 });
+      };
+      const timer = setTimeout(() => {
+        cancelHost();
+        finish({ status: 504 });
+      }, input.deadlineMs);
+      input.signal?.addEventListener("abort", onAbort, { once: true });
+      this.pending.set(id, finish);
+    });
+
+    const readNext = (
+      reader: ReadableStreamDefaultReader<Uint8Array>,
+    ): Promise<ReadableStreamReadResult<Uint8Array> | null> =>
+      Promise.race([reader.read(), replyPromise.then(() => null)]);
+
     const sendChunked = async (
       initialChunks: ReadonlyArray<Uint8Array>,
       reader: ReadableStreamDefaultReader<Uint8Array> | null,
     ): Promise<number | null> => {
+      if (settled) return null;
+      sentToHost = true;
       ws.send(
         JSON.stringify([
           "http-start",
@@ -1587,6 +1625,7 @@ export class MachineDO extends DurableObject<AppEnv> {
       let total = 0;
       const emitBuffer = (buf: Uint8Array): boolean => {
         for (let offset = 0; offset < buf.byteLength; offset += HTTP_CHUNK_BYTES) {
+          if (settled) return true;
           const end = Math.min(offset + HTTP_CHUNK_BYTES, buf.byteLength);
           const slice = buf.subarray(offset, end);
           total += slice.byteLength;
@@ -1596,43 +1635,25 @@ export class MachineDO extends DurableObject<AppEnv> {
         return true;
       };
       for (const chunk of initialChunks) {
+        if (settled) return null;
         if (!emitBuffer(chunk)) return 413;
       }
       if (reader) {
         while (true) {
+          if (settled) return null;
           if (input.signal?.aborted) return 499;
-          const next = await reader.read();
+          const next = await readNext(reader);
+          if (next === null || settled) return null;
           if (next.done) break;
           if (next.value && next.value.byteLength > 0 && !emitBuffer(next.value)) {
             return 413;
           }
         }
       }
+      if (settled) return null;
       ws.send(JSON.stringify(["http-end", id]));
       return null;
     };
-
-    const replyPromise = new Promise<Reply>((resolve) => {
-      let settled = false;
-      const finish = (value: Reply) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        input.signal?.removeEventListener("abort", onAbort);
-        this.pending.delete(id);
-        resolve(value);
-      };
-      const onAbort = () => {
-        cancelHost();
-        finish({ status: 499 });
-      };
-      const timer = setTimeout(() => {
-        cancelHost();
-        finish({ status: 504 });
-      }, input.deadlineMs);
-      input.signal?.addEventListener("abort", onAbort, { once: true });
-      this.pending.set(id, finish);
-    });
 
     const failEarly = (status: number) => {
       const resolver = this.pending.get(id);
@@ -1642,6 +1663,8 @@ export class MachineDO extends DurableObject<AppEnv> {
 
     try {
       if (!input.body) {
+        if (settled) return await replyPromise;
+        sentToHost = true;
         ws.send(
           JSON.stringify([
             "http",
@@ -1658,16 +1681,20 @@ export class MachineDO extends DurableObject<AppEnv> {
         return await replyPromise;
       }
       const reader = input.body.getReader();
+      activeReader = reader;
       const buffered: Array<Uint8Array> = [];
       let bufferedBytes = 0;
       let streamed = false;
       try {
         while (true) {
+          if (settled) return await replyPromise;
           if (input.signal?.aborted) {
             await reader.cancel().catch(() => {});
             return failEarly(499);
           }
-          const { done, value } = await reader.read();
+          const next = await readNext(reader);
+          if (next === null || settled) return await replyPromise;
+          const { done, value } = next;
           if (done) break;
           if (!value || value.byteLength === 0) continue;
           buffered.push(value);
@@ -1675,6 +1702,7 @@ export class MachineDO extends DurableObject<AppEnv> {
           if (bufferedBytes > HTTP_CHUNK_BYTES) {
             streamed = true;
             const errStatus = await sendChunked(buffered, reader);
+            if (settled) return await replyPromise;
             if (errStatus !== null) {
               await reader.cancel().catch(() => {});
               cancelHost();
@@ -1683,6 +1711,7 @@ export class MachineDO extends DurableObject<AppEnv> {
             break;
           }
         }
+        if (settled) return await replyPromise;
         if (!streamed) {
           let singleBody: ArrayBuffer | null = null;
           if (bufferedBytes > 0) {
@@ -1694,6 +1723,8 @@ export class MachineDO extends DurableObject<AppEnv> {
             }
             singleBody = combined.buffer;
           }
+          if (settled) return await replyPromise;
+          sentToHost = true;
           ws.send(
             JSON.stringify([
               "http",
@@ -1709,10 +1740,16 @@ export class MachineDO extends DurableObject<AppEnv> {
           );
         }
       } finally {
-        reader.releaseLock();
+        activeReader = null;
+        try {
+          reader.releaseLock();
+        } catch {
+          // A pending read settled via cancel/timeout may still be unwinding.
+        }
       }
       return await replyPromise;
     } catch {
+      if (settled) return await replyPromise;
       cancelHost();
       return failEarly(503);
     }

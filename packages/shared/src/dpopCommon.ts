@@ -1,3 +1,8 @@
+import * as Clock from "effect/Clock";
+import * as Digest from "effect/crypto/Digest";
+import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as Effect from "effect/Effect";
+import * as Base64Url from "effect/encoding/Base64Url";
 import * as Schema from "effect/Schema";
 
 export const DpopPublicJwk = Schema.Struct({
@@ -18,3 +23,50 @@ export function normalizeDpopHtu(url: string): string | null {
     return null;
   }
 }
+
+/** A P-256 proof key. `sign` returns the raw `r‖s` ES256 signature over the JWS signing input. */
+export interface DpopProofKey<E = never, R = never> {
+  readonly publicJwk: DpopPublicJwk;
+  readonly sign: (signingInput: Uint8Array) => Effect.Effect<Uint8Array, E, R>;
+}
+
+export class DpopInvalidUrlError extends Schema.TaggedError<DpopInvalidUrlError>()(
+  "DpopInvalidUrlError",
+  {
+    url: Schema.String,
+  },
+) {}
+
+const utf8 = (value: string) => new TextEncoder().encode(value);
+const encodeSegment = (value: unknown) => Base64Url.encode(utf8(JSON.stringify(value)));
+
+const sha256Base64Url = (data: Uint8Array) =>
+  Effect.flatMap(Digest.Digest, (digest) => digest.digest(Digest.sha256, data)).pipe(
+    Effect.map(Base64Url.encode),
+  );
+
+/** RFC 7638 thumbprint: SHA-256 over the required members in lexicographic order. */
+export const dpopJwkThumbprint = (jwk: DpopPublicJwk) =>
+  sha256Base64Url(utf8(JSON.stringify({ crv: jwk.crv, kty: jwk.kty, x: jwk.x, y: jwk.y })));
+
+/** Builds and signs an RFC 9449 DPoP proof JWT using the supplied proof key. */
+export const createDpopProof = Effect.fn("DpopCommon.createDpopProof")(function* <E, R>(input: {
+  readonly method: string;
+  readonly url: string;
+  readonly accessToken?: string | undefined;
+  readonly key: DpopProofKey<E, R>;
+}) {
+  const htu = normalizeDpopHtu(input.url);
+  if (htu === null) return yield* new DpopInvalidUrlError({ url: input.url });
+  const random = yield* SecureRandom.SecureRandom;
+  const header = encodeSegment({ typ: "dpop+jwt", alg: "ES256", jwk: input.key.publicJwk });
+  const payload = encodeSegment({
+    htm: input.method.toUpperCase(),
+    htu,
+    jti: yield* random.uuidV4(),
+    iat: Math.floor((yield* Clock.currentTimeMillis) / 1_000),
+    ...(input.accessToken ? { ath: yield* sha256Base64Url(utf8(input.accessToken)) } : {}),
+  });
+  const signature = yield* input.key.sign(utf8(`${header}.${payload}`));
+  return `${header}.${payload}.${Base64Url.encode(signature)}`;
+});

@@ -28,18 +28,15 @@ import {
   RelayWebClientId,
 } from "@t3tools/contracts/relay";
 import { CloudPeerAccess, DEFAULT_CLOUD_PEER_ACCESS } from "@t3tools/contracts/settings";
-import {
-  computeDpopAccessTokenHash,
-  computeDpopJwkThumbprint,
-  DpopPublicJwk,
-  normalizeDpopHtu,
-} from "@t3tools/shared/dpop";
+import { computeDpopJwkThumbprint, DpopPublicJwk } from "@t3tools/shared/dpop";
+import { createDpopProof, type DpopProofKey } from "@t3tools/shared/dpopCommon";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
+import * as Digest from "effect/crypto/Digest";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
-import * as Base64Url from "effect/encoding/Base64Url";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
@@ -207,14 +204,11 @@ const machineHeaders = (
   "x-d7-environment-id": creds.environmentId,
 });
 
-interface PeerDpopKey {
-  readonly privateKey: webcrypto.CryptoKey;
-  readonly publicJwk: DpopPublicJwk;
+interface PeerDpopKey extends DpopProofKey<PeerLinkError> {
   readonly thumbprint: string;
 }
 
-const encodeJwtSegment = (value: unknown) =>
-  Base64Url.encode(new TextEncoder().encode(JSON.stringify(value)));
+const dpopProofCryptoLayer = Layer.mergeAll(Digest.layerWebCrypto, SecureRandom.layerWebCrypto);
 
 const importPeerDpopKey = Effect.fn("PeerLinks.importPeerDpopKey")(function* (
   rawJwk: webcrypto.JsonWebKey,
@@ -247,9 +241,25 @@ const importPeerDpopKey = Effect.fn("PeerLinks.importPeerDpopKey")(function* (
       }),
   });
   return {
-    privateKey,
     publicJwk,
     thumbprint: computeDpopJwkThumbprint(publicJwk),
+    sign: (signingInput) =>
+      Effect.tryPromise({
+        try: async () =>
+          new Uint8Array(
+            await crypto.subtle.sign(
+              { name: "ECDSA", hash: "SHA-256" },
+              privateKey,
+              signingInput as webcrypto.BufferSource,
+            ),
+          ),
+        catch: (cause) =>
+          new PeerLinkError({
+            reason: "storage",
+            message: "Could not sign a Dockyard 7 DPoP proof.",
+            cause,
+          }),
+      }),
   };
 });
 
@@ -286,36 +296,17 @@ const signDpopProof = Effect.fn("PeerLinks.signDpopProof")(function* (input: {
   readonly url: string;
   readonly accessToken?: string;
 }) {
-  const htu = normalizeDpopHtu(input.url);
-  if (htu === null) {
-    return yield* new PeerLinkError({
-      reason: "unreachable",
-      message: "Invalid Dockyard 7 target URL.",
-    });
-  }
-  const now = yield* DateTime.now;
-  const header = encodeJwtSegment({ typ: "dpop+jwt", alg: "ES256", jwk: input.key.publicJwk });
-  const payload = encodeJwtSegment({
-    htm: input.method.toUpperCase(),
-    htu,
-    jti: crypto.randomUUID(),
-    iat: Math.floor(DateTime.toEpochMillis(now) / 1_000),
-    ...(input.accessToken === undefined
-      ? {}
-      : { ath: computeDpopAccessTokenHash(input.accessToken) }),
-  });
-  const signingInput = new TextEncoder().encode(`${header}.${payload}`);
-  const signature = yield* Effect.tryPromise({
-    try: () =>
-      crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, input.key.privateKey, signingInput),
-    catch: (cause) =>
-      new PeerLinkError({
-        reason: "storage",
-        message: "Could not sign a Dockyard 7 DPoP proof.",
-        cause,
-      }),
-  });
-  return `${header}.${payload}.${Base64Url.encode(new Uint8Array(signature))}`;
+  return yield* createDpopProof(input).pipe(
+    Effect.provide(dpopProofCryptoLayer),
+    Effect.catchTag("DpopInvalidUrlError", () =>
+      Effect.fail(
+        new PeerLinkError({
+          reason: "unreachable",
+          message: "Invalid Dockyard 7 target URL.",
+        }),
+      ),
+    ),
+  );
 });
 
 interface CachedRelaySession {
@@ -379,30 +370,43 @@ const make = Effect.gen(function* () {
       const existing = yield* Ref.get(cachedDpopKey);
       if (existing !== null) return existing;
       if (Option.isSome(secretStore)) {
-        const stored = yield* secretStore.value
-          .get(PEER_DPOP_KEY_SECRET)
-          .pipe(Effect.orElseSucceed(() => Option.none<Uint8Array>()));
+        const stored = yield* secretStore.value.get(PEER_DPOP_KEY_SECRET).pipe(
+          Effect.mapError(
+            (cause) =>
+              new PeerLinkError({
+                reason: "storage",
+                message: "Could not read the Dockyard 7 peer DPoP key.",
+                cause,
+              }),
+          ),
+        );
         if (Option.isSome(stored)) {
           const parsed = yield* Effect.try({
             try: () => JSON.parse(new TextDecoder().decode(stored.value)) as webcrypto.JsonWebKey,
-            catch: () => null,
-          }).pipe(Effect.orElseSucceed(() => null));
-          if (parsed !== null) {
-            const imported = yield* importPeerDpopKey(parsed).pipe(
-              Effect.orElseSucceed(() => null),
-            );
-            if (imported !== null) {
-              yield* Ref.set(cachedDpopKey, imported);
-              return imported;
-            }
-          }
+            catch: (cause) =>
+              new PeerLinkError({
+                reason: "storage",
+                message: "Could not decode the stored Dockyard 7 peer DPoP key.",
+                cause,
+              }),
+          });
+          const imported = yield* importPeerDpopKey(parsed);
+          yield* Ref.set(cachedDpopKey, imported);
+          return imported;
         }
       }
       const generated = yield* generatePeerDpopKey();
       if (Option.isSome(secretStore)) {
-        yield* secretStore.value
-          .set(PEER_DPOP_KEY_SECRET, generated.serialized)
-          .pipe(Effect.ignore);
+        yield* secretStore.value.set(PEER_DPOP_KEY_SECRET, generated.serialized).pipe(
+          Effect.mapError(
+            (cause) =>
+              new PeerLinkError({
+                reason: "storage",
+                message: "Could not persist the Dockyard 7 peer DPoP key.",
+                cause,
+              }),
+          ),
+        );
       }
       yield* Ref.set(cachedDpopKey, generated.key);
       return generated.key;
